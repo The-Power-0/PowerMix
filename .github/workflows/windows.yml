@@ -1,0 +1,32 @@
+name: Windows build
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure x64
+        run: cmake -S . -B build -A x64
+      - name: Build release
+        run: cmake --build build --config Release --parallel
+      - name: Validate
+        run: ctest --test-dir build -C Release --output-on-failure
+      - name: Package portable build
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist | Out-Null
+          Copy-Item build/Release/PowerMix.exe, README.md, LICENSE -Destination dist
+          Get-FileHash dist/PowerMix.exe -Algorithm SHA256 | Format-List | Out-File dist/SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PowerMix-v0.1.0-windows-x64
+          path: dist/
+          if-no-files-found: error

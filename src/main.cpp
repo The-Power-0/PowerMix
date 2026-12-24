@@ -1,0 +1,146 @@
+#include "audio.hpp"
+#include "network.hpp"
+#include "core.hpp"
+#include <windows.h>
+#include <objbase.h>
+#include <chrono>
+#include <ctime>
+#include <filesystem>
+#include <iostream>
+#include <locale>
+
+namespace {
+struct COM {
+    HRESULT hr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
+    COM(){if(FAILED(hr))throw std::runtime_error("COM initialization failed");}
+    ~COM(){CoUninitialize();}
+};
+void banner(){
+    HANDLE h=GetStdHandle(STD_OUTPUT_HANDLE);CONSOLE_SCREEN_BUFFER_INFO c{};
+    bool console=GetConsoleScreenBufferInfo(h,&c)!=0;
+    if(console)SetConsoleTextAttribute(h,FOREGROUND_RED|FOREGROUND_INTENSITY);
+    std::cout<<"POWERMIX  |  LATENCY LAB  v0.1.0\n";
+    if(console)SetConsoleTextAttribute(h,c.wAttributes);
+    std::cout<<"Measure first. Optimize second.\n\n";
+}
+void help(){
+    std::cout<<"PowerMix 0.1.0 - native Windows audio and LAN diagnostics\n"
+             <<"  PowerMix.exe                 Interactive diagnostic menu\n"
+             <<"  PowerMix.exe --scan          Query all active audio endpoints (no streams)\n"
+             <<"  PowerMix.exe --probe INDEX [SECONDS]  Run explicit four-mode audio benchmark\n"
+             <<"  PowerMix.exe --listen LOCAL_IPV4 [SECONDS]  Temporary LAN UDP echo listener\n"
+             <<"  PowerMix.exe --ping PEER_IPV4  100 UDP round-trip probes\n"
+             <<"  PowerMix.exe --correlate FILE.wav  Estimate delay between L/reference and R/received\n"
+             <<"  PowerMix.exe --self-test      Portable logic smoke test\n"
+             <<"  PowerMix.exe --help           Show commands\n"
+             <<"Probe length: 1-120 seconds per mode (default 5); listener: 10-600 seconds (default 120).\n"
+             <<"Reports are local; no voice, recordings or telemetry are uploaded.\n";
+}
+int bounded(const std::wstring& str,int minimum,int maximum) {
+    size_t used=0;long n=std::stol(str,&used);
+    if(used!=str.size()||n<minimum||n>maximum)throw std::runtime_error("Number is outside the permitted range");
+    return int(n);
+}
+std::string ascii(const std::wstring& s) {
+    std::string r;for(wchar_t c:s){if(c>127||c<0)throw std::runtime_error("Expected ASCII input");r.push_back(char(c));}return r;
+}
+std::wstring ask(const wchar_t* prompt) {
+    std::wcout<<prompt<<std::flush;std::wstring s;
+    if(!std::getline(std::wcin,s))throw std::runtime_error("Input closed");
+    return s;
+}
+void list_audio(const std::vector<pm::Endpoint>& eps) {
+    if(eps.empty())std::cout<<"No active audio endpoints found.\n";
+    for(size_t i=0;i<eps.size();i++)
+        std::cout<<"  "<<i+1<<". ["<<eps[i].direction<<"] "<<eps[i].name
+                 <<(eps[i].roles.empty()?"":"  ("+eps[i].roles+")")<<"\n";
+}
+// Small formatter only for our generated JSON; string escapes are preserved.
+std::string pretty(const std::string& s) {
+    std::string o;int depth=0;bool quoted=false,escaped=false;
+    auto line=[&]{o+='\n';o.append(size_t(std::max(0,depth))*2,' ');};
+    for(char c:s){
+        if(quoted){o+=c;if(escaped)escaped=false;else if(c=='\\')escaped=true;else if(c=='"')quoted=false;continue;}
+        if(c=='"'){quoted=true;o+=c;}
+        else if(c=='{'||c=='['){o+=c;++depth;line();}
+        else if(c=='}'||c==']'){--depth;line();o+=c;}
+        else if(c==','){o+=c;line();}
+        else if(c==':'){o+=": ";}
+        else o+=c;
+    }
+    return o;
+}
+void report(const std::string& kind,const std::string& data) {
+    auto now=std::chrono::system_clock::now();auto t=std::chrono::system_clock::to_time_t(now);
+    std::tm utc{};gmtime_s(&utc,&t);
+    auto sub=std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count()%1000;
+    std::ostringstream name;name<<"PowerMix-report-"<<kind<<"-"<<std::put_time(&utc,"%Y%m%dT%H%M%S")<<"-"<<sub<<"Z.json";
+    std::ostringstream date;date<<std::put_time(&utc,"%Y-%m-%dT%H:%M:%SZ");
+    auto json=pretty("{\"version\":\"0.1.0\",\"kind\":"+pm::q(kind)+",\"utc\":"+pm::q(date.str())+",\"result\":"+data+"}");
+    std::cout<<json<<"\n";
+    std::ofstream out(name.str(),std::ios::binary);
+    if(!out)throw std::runtime_error("Unable to write report in current folder");
+    out<<json<<"\n";out.close();
+    if(!out)throw std::runtime_error("Report write failed");
+    std::cout<<"\nSaved: "<<name.str()<<"\n";
+}
+void correlation(const std::filesystem::path& path) {
+    std::ifstream in(path,std::ios::binary);
+    if(!in)throw std::runtime_error("Unable to open WAV file");
+    auto c=pm::correlate(pm::read_wav(in));
+    report("acoustic", "{\"signed_right_minus_left_ms\":"+pm::number(c.lag_ms)+
+        ",\"correlation_coefficient\":"+pm::number(c.coefficient)+",\"runner_up_abs_correlation\":"+pm::number(c.runner_up)+
+        ",\"reliable_candidate\":"+(c.reliable?"true":"false")+
+        ",\"method\":\"Stereo relative arrival offset; not automatic absolute microphone-to-headphone latency\"}");
+}
+void probe(const std::vector<pm::Endpoint>& eps,int index,int seconds) {
+    if(index<1||size_t(index)>eps.size())throw std::runtime_error("Endpoint index invalid; run --scan");
+    const auto& ep=eps[size_t(index-1)];
+    std::cout<<"Selected: "<<ep.name<<" ("<<ep.direction<<")\n";
+    if(ep.capture)std::cout<<"Microphone will be opened; samples are immediately discarded.\n";
+    else std::cout<<"Only silence is rendered; shared mode allows existing audio to continue.\n";
+    report("probe",pm::probe_audio(ep,seconds));
+}
+void menu() {
+    for(;;) {
+        std::cout<<"\n1  Scan audio devices\n2  Test a selected audio device\n3  Listen for LAN benchmark\n"
+                 <<"4  Send LAN benchmark\n5  Analyze stereo acoustic recording\n0  Exit\n";
+        try {
+            auto choice=ask(L"Select: ");
+            if(choice==L"0")return;
+            if(choice==L"1"){auto eps=pm::endpoints();list_audio(eps);report("scan",pm::scan_audio(eps));}
+            else if(choice==L"2"){auto eps=pm::endpoints();list_audio(eps);
+                if(eps.empty())continue;
+                int i=bounded(ask(L"Endpoint number: "),1,int(eps.size()));
+                auto s=ask(L"Seconds per mode [5]: ");probe(eps,i,s.empty()?5:bounded(s,1,120));
+            } else if(choice==L"3"){
+                auto ip=ascii(ask(L"Local Ethernet IPv4 (ipconfig): "));
+                auto s=ask(L"Listen seconds [120]: ");pm::listen_lan(ip,s.empty()?120:bounded(s,10,600));
+            } else if(choice==L"4")report("lan",pm::ping_lan(ascii(ask(L"Other PC Ethernet IPv4: "))));
+            else if(choice==L"5")correlation(std::filesystem::path(ask(L"Stereo PCM16 WAV path: ")));
+            else std::cout<<"Unknown choice.\n";
+        } catch(const std::exception& e){if(!std::wcin)return;std::cerr<<"Error: "<<e.what()<<"\n";}
+    }
+}
+}
+int wmain(int argc,wchar_t** argv) {
+    SetConsoleOutputCP(CP_UTF8);
+    try {
+        if(argc==1){COM com;banner();menu();return 0;}
+        std::wstring cmd=argv[1];
+        if(cmd==L"--help"&&argc==2){help();return 0;}
+        if(cmd==L"--self-test"&&argc==2) {
+            if(pm::ms(48,48000)!=1.0||pm::percentile({3,1,2},.5)!=2||pm::q("\n")!="\"\\n\"")return 1;
+            std::cout<<"Smoke test passed.\n";return 0;
+        }
+        if(cmd==L"--scan"&&argc==2){COM com;auto eps=pm::endpoints();list_audio(eps);report("scan",pm::scan_audio(eps));}
+        else if(cmd==L"--probe"&&(argc==3||argc==4)){
+            COM com;auto eps=pm::endpoints();probe(eps,bounded(argv[2],1,10000),argc==4?bounded(argv[3],1,120):5);
+        }
+        else if(cmd==L"--listen"&&(argc==3||argc==4))pm::listen_lan(ascii(argv[2]),argc==4?bounded(argv[3],10,600):120);
+        else if(cmd==L"--ping"&&argc==3)report("lan",pm::ping_lan(ascii(argv[2])));
+        else if(cmd==L"--correlate"&&argc==3)correlation(std::filesystem::path(argv[2]));
+        else {help();return 2;}
+        return 0;
+    } catch(const std::exception& e){std::cerr<<"Error: "<<e.what()<<"\n";return 1;}
+}

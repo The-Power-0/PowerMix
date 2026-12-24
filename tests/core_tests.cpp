@@ -1,0 +1,25 @@
+#include "core.hpp"
+#include <iostream>
+#include <random>
+int main() {
+    auto require=[](bool v,const char* name){if(!v) throw std::runtime_error(name);};
+    try {
+        require(pm::q("a\"\\\n")=="\"a\\\"\\\\\\n\"","JSON escaping");
+        require(pm::percentile({4,1,2,3},.5)==2.5,"median");
+        require(std::isnan(pm::percentile({},.95)),"empty percentile");
+        require(pm::ms(48,48000)==1.0,"period units");
+        pm::Stereo s; s.rate=8000; s.left.resize(4000); s.right.resize(4000);
+        std::mt19937 rng(123); std::uniform_real_distribution<double> dist(-1000,1000);
+        for(size_t i=0;i<s.left.size();i++) s.left[i]=dist(rng);
+        for(size_t i=40;i<s.right.size();i++) s.right[i]=s.left[i-40];
+        auto c=pm::correlate(s);
+        require(c.reliable && std::abs(c.lag_ms-5)<.13,"positive 5 ms");
+        std::swap(s.left,s.right); c=pm::correlate(s);
+        require(c.reliable && std::abs(c.lag_ms+5)<.13,"negative 5 ms");
+        std::fill(s.left.begin(),s.left.end(),0);
+        require(!pm::correlate(s).reliable,"silent recording rejected");
+        std::istringstream bad("broken");
+        try {pm::read_wav(bad);return 2;}catch(const std::runtime_error&){}
+        std::cout<<"Core tests passed\n"; return 0;
+    } catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+}
