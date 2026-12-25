@@ -10,17 +10,21 @@
 #include <vector>
 #include <exception>
 #include <utility>
+#include <filesystem>
+#include <fstream>
 
 namespace {
-enum { ID_START=100, ID_STOP, ID_REFRESH, ID_MUTE, ID_LAN, ID_GAME, ID_CHAT, ID_MASTER, ID_MIC };
+enum { ID_START=100, ID_STOP, ID_REFRESH, ID_MUTE, ID_LAN, ID_GAME, ID_CHAT, ID_MASTER, ID_MIC, ID_PREPARE };
 constexpr UINT WM_ROUTE_DONE=WM_APP+1;
 struct App {
-    HWND combo[5]{}, status{}, start{}, stop{}, refresh{}, mute{}, lan{}, local{}, peer{}, level[4]{}, value[4]{};
+    HWND combo[5]{}, status{}, start{}, stop{}, refresh{}, prepare{}, mute{}, lan{}, local{}, peer{}, level[4]{}, value[4]{};
     std::vector<pm::Endpoint> endpoints;
     pm::LocalRouteControls controls;
     std::thread worker;
     bool running=false, closing=false;
+    unsigned prepare_ticks=0;
     HFONT heading{};
+    HANDLE companion{}; DWORD companion_pid=0;
 };
 App app;
 std::wstring widen(const std::string& s){
@@ -52,7 +56,7 @@ bool selected(pm::Endpoint (&out)[5]){
 void ui_state(){
     bool idle=!app.running&&!app.closing;
     pm::Endpoint ep[5];EnableWindow(app.start,idle&&selected(ep));EnableWindow(app.stop,app.running&&!app.closing);
-    EnableWindow(app.refresh,idle);EnableWindow(app.lan,idle);EnableWindow(app.local,idle&&checked(app.lan));EnableWindow(app.peer,idle&&checked(app.lan));
+    EnableWindow(app.refresh,idle);EnableWindow(app.prepare,idle);EnableWindow(app.lan,idle);EnableWindow(app.local,idle&&checked(app.lan));EnableWindow(app.peer,idle&&checked(app.lan));
     for(HWND c:app.combo)EnableWindow(c,idle);
     SetWindowTextW(app.mute,app.controls.muted.load()?L"Unmute microphone":L"Mute microphone");
 }
@@ -76,6 +80,42 @@ void refresh(HWND h){
     }catch(const std::exception& e){app.endpoints.clear();for(HWND c:app.combo)SendMessageW(c,CB_RESETCONTENT,0,0);auto msg=widen(e.what());MessageBoxW(h,msg.c_str(),L"Device enumeration failed",MB_OK|MB_ICONERROR);}
     ui_state();
 }
+BOOL CALLBACK close_companion_window(HWND h,LPARAM pid){
+    DWORD owner=0;GetWindowThreadProcessId(h,&owner);
+    if(owner==static_cast<DWORD>(pid)&&IsWindowVisible(h))PostMessageW(h,WM_CLOSE,0,0);
+    return TRUE;
+}
+void close_companion(){
+    if(app.companion){
+        if(WaitForSingleObject(app.companion,0)==WAIT_TIMEOUT){
+            EnumWindows(close_companion_window,static_cast<LPARAM>(app.companion_pid));
+        }
+        CloseHandle(app.companion);app.companion=nullptr;app.companion_pid=0;
+    }
+}
+void prepare_virtual(HWND h){
+    if(app.running)return;
+    if(app.companion&&WaitForSingleObject(app.companion,0)==WAIT_TIMEOUT){
+        SetWindowTextW(app.status,L"Virtual Cables is already running. Approve its device UAC prompt, then Refresh.");return;
+    }
+    close_companion();
+    wchar_t module[32768]{};
+    DWORD n=GetModuleFileNameW(nullptr,module,32768);
+    if(!n||n>=32768){MessageBoxW(h,L"Cannot locate installed PowerMix.",L"Dependency error",MB_OK|MB_ICONERROR);return;}
+    auto exe=std::filesystem::path(module).parent_path()/L"virtual-cables"/L"virtualcables.exe";
+    std::error_code ec;if(!std::filesystem::is_regular_file(exe,ec)){
+        MessageBoxW(h,L"Bundled Virtual Cables is missing. Run the PowerMix installer to install the app and signed USB/IP dependency.",L"Dependency missing",MB_OK|MB_ICONWARNING);return;
+    }
+    if(MessageBoxW(h,L"Start the bundled Virtual Cables companion with two local cables? Approve its Windows administrator prompt to attach devices. Close any other Virtual Cables instance first.",L"Prepare virtual audio",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+    std::wstring command=L"\""+exe.wstring()+L"\" -listen 127.0.0.1:3240 -cables 2 -buffer-ms 20";
+    STARTUPINFOW si{};si.cb=sizeof(si);PROCESS_INFORMATION pi{};
+    if(!CreateProcessW(exe.c_str(),command.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,exe.parent_path().c_str(),&si,&pi)){
+        MessageBoxW(h,L"Virtual Cables could not be started.",L"Dependency error",MB_OK|MB_ICONERROR);return;
+    }
+    CloseHandle(pi.hThread);app.companion=pi.hProcess;app.companion_pid=pi.dwProcessId;
+    app.prepare_ticks=120;
+    SetWindowTextW(app.status,L"Preparing two virtual cables. Approve UAC and wait for devices, then Refresh.");
+}
 void start_route(HWND h){
     if(app.running||app.closing)return;
     pm::Endpoint ep[5];if(!selected(ep))return;
@@ -88,6 +128,7 @@ void start_route(HWND h){
         if(!pm::voice_private_ip(cfg.local)||!pm::voice_private_ip(cfg.peer)||cfg.local==cfg.peer){MessageBoxW(h,L"Enter distinct private IPv4 addresses for both PCs.",L"LAN configuration",MB_OK|MB_ICONWARNING);return;}
         if(MessageBoxW(h,L"Start microphone and unencrypted peer-to-peer voice on this trusted private LAN? No audio is sent until a peer session is established.",L"Start PowerMix LAN",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
     }
+    app.prepare_ticks=0;
     app.controls.stop=false;app.controls.ready=false;app.controls.connected=false;app.running=true;ui_state();
     SetWindowTextW(app.status,L"Opening exclusive audio devices...");
     try{
@@ -122,7 +163,8 @@ void create_controls(HWND h){
         SendMessageW(app.level[i],TBM_SETRANGE,TRUE,MAKELPARAM(0,i==2?100:200));SendMessageW(app.level[i],TBM_SETTICFREQ,25,0);SendMessageW(app.level[i],TBM_SETPOS,TRUE,init[i]);
         app.value[i]=make(h,L"STATIC",L"",0,590,y+6,60,24);}
     app.mute=make(h,L"BUTTON",L"Mute microphone",WS_TABSTOP,24,505,150,32,ID_MUTE);
-    app.refresh=make(h,L"BUTTON",L"Refresh devices",WS_TABSTOP,184,505,130,32,ID_REFRESH);
+    app.refresh=make(h,L"BUTTON",L"Refresh",WS_TABSTOP,184,505,82,32,ID_REFRESH);
+    app.prepare=make(h,L"BUTTON",L"Prepare virtual audio",WS_TABSTOP,276,505,144,32,ID_PREPARE);
     app.start=make(h,L"BUTTON",L"Start",WS_TABSTOP|BS_DEFPUSHBUTTON,430,505,105,32,ID_START);
     app.stop=make(h,L"BUTTON",L"Stop",WS_TABSTOP,545,505,103,32,ID_STOP);
     app.status=make(h,L"STATIC",L"",0,24,553,624,45);
@@ -132,7 +174,17 @@ LRESULT CALLBACK proc(HWND h,UINT m,WPARAM w,LPARAM l){
     switch(m){
         case WM_CREATE:create_controls(h);return 0;
         case WM_HSCROLL:levels();return 0;
-        case WM_TIMER:if(app.running&&!app.closing&&!app.controls.stop.load()){
+        case WM_TIMER:if(!app.running && app.prepare_ticks){
+            --app.prepare_ticks;
+            if(app.prepare_ticks%4==0){
+                refresh(h);
+                if(SendMessageW(app.combo[2],CB_GETCURSEL,0,0)!=CB_ERR &&
+                   SendMessageW(app.combo[3],CB_GETCURSEL,0,0)!=CB_ERR &&
+                   SendMessageW(app.combo[4],CB_GETCURSEL,0,0)!=CB_ERR)app.prepare_ticks=0;
+                else if(app.prepare_ticks)SetWindowTextW(app.status,L"Waiting for virtual devices. Approve the companion's UAC prompt.");
+            }
+        }
+        if(app.running&&!app.closing&&!app.controls.stop.load()){
             SetWindowTextW(app.status,app.controls.ready.load()?(checked(app.lan)?(app.controls.connected.load()?L"Running: game + LAN voice":L"Running: local audio; waiting for LAN peer"):L"Running: local game and microphone"):L"Opening exclusive audio devices...");
         }return 0;
         case WM_COMMAND:
@@ -141,15 +193,26 @@ LRESULT CALLBACK proc(HWND h,UINT m,WPARAM w,LPARAM l){
                 case ID_START:start_route(h);break;
                 case ID_STOP:app.controls.stop=true;SetWindowTextW(app.status,L"Stopping...");break;
                 case ID_REFRESH:if(!app.running)refresh(h);break;
+                case ID_PREPARE:prepare_virtual(h);break;
                 case ID_MUTE:app.controls.muted=!app.controls.muted.load();break;
             }ui_state();return 0;
         case WM_ROUTE_DONE:{
             std::unique_ptr<std::string> result(reinterpret_cast<std::string*>(l));if(app.worker.joinable())app.worker.join();app.running=false;
             if(app.closing){DestroyWindow(h);return 0;}
             ui_state();SetWindowTextW(app.status,w?L"Stopped. Physical devices released.":L"Audio route failed. Check devices and retry.");
+            if(w&&result){
+                try{
+                    wchar_t path[32768]{};DWORD n=GetEnvironmentVariableW(L"LOCALAPPDATA",path,32768);
+                    if(n&&n<32768){
+                        auto dir=std::filesystem::path(path)/L"PowerMix";std::filesystem::create_directories(dir);
+                        std::ofstream report(dir/L"last-mix-report.json",std::ios::binary|std::ios::trunc);report<<*result;
+                        if(report)SetWindowTextW(app.status,L"Stopped. Report saved in %LOCALAPPDATA%\\PowerMix.");
+                    }
+                }catch(...){}
+            }
             if(!w&&result)MessageBoxW(h,widen(*result).c_str(),L"PowerMix audio error",MB_OK|MB_ICONERROR);return 0;}
         case WM_CLOSE:if(app.running){app.closing=true;app.controls.stop=true;ui_state();SetWindowTextW(app.status,L"Stopping before closing...");}else DestroyWindow(h);return 0;
-        case WM_DESTROY:KillTimer(h,1);app.controls.stop=true;if(app.worker.joinable())app.worker.join();if(app.heading)DeleteObject(app.heading);PostQuitMessage(0);return 0;
+        case WM_DESTROY:KillTimer(h,1);app.controls.stop=true;if(app.worker.joinable())app.worker.join();close_companion();if(app.heading)DeleteObject(app.heading);PostQuitMessage(0);return 0;
     }return DefWindowProcW(h,m,w,l);
 }
 }
@@ -159,7 +222,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int show){
     WNDCLASSW wc{};wc.lpfnWndProc=proc;wc.hInstance=instance;wc.lpszClassName=L"PowerMixDesktop";wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.hbrBackground=reinterpret_cast<HBRUSH>(COLOR_WINDOW+1);
     if(!RegisterClassW(&wc)){CoUninitialize();return 1;}
     RECT r{0,0,672,610};DWORD style=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX;AdjustWindowRect(&r,style,FALSE);
-    HWND h=CreateWindowW(wc.lpszClassName,L"PowerMix 0.4.0",style,CW_USEDEFAULT,CW_USEDEFAULT,r.right-r.left,r.bottom-r.top,nullptr,nullptr,instance,nullptr);
+    HWND h=CreateWindowW(wc.lpszClassName,L"PowerMix 0.5.0",style,CW_USEDEFAULT,CW_USEDEFAULT,r.right-r.left,r.bottom-r.top,nullptr,nullptr,instance,nullptr);
     if(!h){CoUninitialize();return 1;}ShowWindow(h,show);UpdateWindow(h);
     MSG msg{};while(GetMessageW(&msg,nullptr,0,0)>0){if(!IsDialogMessageW(h,&msg)){TranslateMessage(&msg);DispatchMessageW(&msg);}}CoUninitialize();return static_cast<int>(msg.wParam);
 }

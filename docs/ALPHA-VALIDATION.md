@@ -1,0 +1,18 @@
+# PowerMix 0.5.0 Windows validation (not yet performed)
+
+Use a noncritical Windows 10/11 x64 test machine or VM first. The installer is an alpha application package, not itself production code-signed. It downloads a pinned USB/IP vendor package and requires valid Authenticode plus normal kernel code integrity; it does not change Windows security configuration. The first-party driver is excluded.
+
+## Install and device lifecycle
+1. Install PowerMix and leave the dependency checkbox selected. Confirm vendor setup runs only after successful verification. Reboot when requested. Verify USB/IP driver in Device Manager, check driver provider/signature, and check Windows Security settings remain unchanged. Do not proceed if any unexpected security prompt or kernel signature problem occurs.
+2. Open PowerMix, click Prepare virtual audio, approve companion UAC, and wait for 01/02 devices. If driver attachment fails, inspect companion log and refresh. Existing named duplicates must be resolved manually; don't guess.
+3. Select physical Realtek mic/headphones, game 01 playback, mic feed 02 playback, mic 02 recording. Choose local-only first. Start at low master gain; ensure Windows Listen to this device is off.
+4. Verify actual CS2 output stereo direction and CS2 microphone voice. The mic must never contain game audio or received chat. Check mute, volume, device removal, stop, re-start. Stop must release both physical endpoints; closing should ask the owned companion to exit and detach.
+5. Uninstall PowerMix; confirm app and companion removed. Leave shared USB/IP driver installed unless separately removing it on a dedicated machine. Reinstall and test recovery.
+
+## Two-PC LAN
+1. On Lenovo and Acer use 0.5.0, explicit LAN voice, correct local/peer IPs; allow only Windows Private firewall access. LAN voice is plaintext/unauthenticated; never port-forward.
+2. Play in offline practice; verify game and chat levels independently, no game or chat into virtual mic, no accidental sidetone. Mute affects both LAN and virtual mic.
+3. Disconnect one peer and confirm continuing local game/mic; reconnect and confirm clean voice resumption. Verify both local reports, audio artifacts and frame timing.
+4. Run 30–60 minutes while playing on both PCs; compare frame-time distributions and sound glitches with baseline. Test sleep/resume and unplug/replug. Repeat after reboot. Quantify latency acoustically rather than adding buffer periods.
+
+Passing CI means software compiles and deterministic tests pass, not that this checklist passed. A public release requires a validated driver installation path, actual endpoint operation, isolation and sustained CS2 performance.

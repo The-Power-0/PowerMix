@@ -27,7 +27,7 @@ void pm_local_capture(Stream& s,BridgeQueue& queue,uint64_t& frames,uint64_t& di
         BYTE* data=nullptr;UINT32 n=0;DWORD flags=0;UINT64 frame=0,ts=0;
         auto hr=s.capture->GetBuffer(&data,&n,&flags,&frame,&ts);if(hr==AUDCLNT_S_BUFFER_EMPTY)break;
         check(hr,"Virtual capture buffer");
-        if(frames&&(flags&AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY)){++discontinuities;queue.read=queue.count=0;}
+        if(frames&&(flags&AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY)){++discontinuities;queue.read=queue.count=0;if(offset)*offset=0;}
         for(UINT32 i=0;i<n;i++){
             StereoFrame f{};
             if(data&&!(flags&AUDCLNT_BUFFERFLAGS_SILENT)){
@@ -80,17 +80,19 @@ std::string virtual_audio_test(const Endpoint& mic,const Endpoint& headphones,co
     try{hp=open_exclusive(headphones,hp_format,hp_period,true);}
     catch(const std::exception&){if(hp_period>=100000)throw;hp=open_exclusive(headphones,hp_format,100000,true);}
     auto game_in=open_pm_game_loopback(game);auto mic_out=open_pm_feed(feed);
-    auto check_mic=open_shared(virtual_mic,false,AudioCategory_Communications);
+    // CLI lab checks the virtual mic; desktop leaves the capture endpoint for CS2.
+    std::unique_ptr<Stream> check_mic;
+    if(!controls)check_mic=open_shared(virtual_mic,false,AudioCategory_Communications);
     if(m->fmt()->nSamplesPerSec!=48000||m->fmt()->nChannels<1||m->fmt()->nChannels>2||
         (!pcm_format(m->fmt()) && !floating_format(m->fmt())) || !bridge_format(hp->fmt()) || hp->fmt()->nSamplesPerSec!=48000 ||
-        check_mic->fmt()->nSamplesPerSec!=48000 || (check_mic->fmt()->nChannels!=1 && check_mic->fmt()->nChannels!=2) ||
-        (!pcm_format(check_mic->fmt())&&!floating_format(check_mic->fmt())))
+        (check_mic && (check_mic->fmt()->nSamplesPerSec!=48000 || (check_mic->fmt()->nChannels!=1 && check_mic->fmt()->nChannels!=2) ||
+        (!pcm_format(check_mic->fmt())&&!floating_format(check_mic->fmt())))))
         throw std::runtime_error("Virtual route requires 48 kHz physical devices and a mono or stereo virtual microphone");
     BridgeQueue game_queue(1920),mic_queue(1920);
     Mmcss priority;voice_high_priority(priority);
     // Independent microphone and game routes; only remote mono voice enters headphones.
-    hp->start();mic_out->start();game_in->start();m->start();check_mic->start();
-    HANDLE handles[]={hp->event.h,mic_out->event.h,game_in->event.h,m->event.h,check_mic->event.h};
+    hp->start();mic_out->start();game_in->start();m->start();if(check_mic)check_mic->start();
+    HANDLE handles[]={hp->event.h,mic_out->event.h,game_in->event.h,m->event.h,check_mic?check_mic->event.h:nullptr};
     uint64_t game_frames=0,mic_frames=0,hp_frames=0,feed_frames=0,game_discont=0,mic_discont=0,monitor_frames=0,monitor_signal=0;
     auto end=Clock::now()+std::chrono::seconds(seconds);bool muted=false;unsigned mic_gain=100;MixProcessor mic_processor;
     StereoGain game_processor; game_processor.set_gain(float(gain)/100.f);
@@ -110,7 +112,7 @@ std::string virtual_audio_test(const Endpoint& mic,const Endpoint& headphones,co
         mic_processor.set_muted(muted);
         if(muted && !was_muted){mic_queue.read=mic_queue.count=0;offset=0;}
         if(voice)voice->muted=muted;
-        auto wait=WaitForMultipleObjects(5,handles,FALSE,100);
+        auto wait=WaitForMultipleObjects(check_mic?5:4,handles,FALSE,100);
         if(wait==WAIT_FAILED)throw std::runtime_error("Virtual route event wait failed");
         if(wait==WAIT_TIMEOUT)continue;
         switch(wait-WAIT_OBJECT_0){
@@ -150,13 +152,13 @@ std::string virtual_audio_test(const Endpoint& mic,const Endpoint& headphones,co
         }
     }
     if(controls){controls->ready=false;controls->connected=false;}
-    check_mic->stop();m->stop();game_in->stop();mic_out->stop();hp->stop();
+    if(check_mic)check_mic->stop();m->stop();game_in->stop();mic_out->stop();hp->stop();
     std::ostringstream o;o<<"{\"game_frames\":"<<game_frames<<",\"physical_mic_frames\":"<<mic_frames
         <<",\"headphones_frames\":"<<hp_frames<<",\"mic_feed_frames\":"<<feed_frames<<",\"virtual_mic_monitor_frames\":"<<monitor_frames
         <<",\"virtual_mic_non_silent_frames\":"<<monitor_signal<<",\"game_discontinuities\":"<<game_discont<<",\"mic_discontinuities\":"<<mic_discont
         <<",\"game_queue_drops\":"<<game_queue.dropped<<",\"mic_queue_drops\":"<<mic_queue.dropped<<",\"game_queue_missing\":"<<game_queue.missing
         <<",\"mic_queue_missing\":"<<mic_queue.missing<<",\"physical_mic\":"<<m->info()<<",\"physical_headphones\":"<<hp->info()
-        <<",\"game_loopback\":"<<game_in->info()<<",\"mic_feed\":"<<mic_out->info()<<",\"virtual_mic\":"<<check_mic->info()
+        <<",\"game_loopback\":"<<game_in->info()<<",\"mic_feed\":"<<mic_out->info()<<",\"virtual_mic\":"<<(check_mic?check_mic->info():"null")
         <<",\"note\":\"Frame counts are not proof of acoustic latency or source correlation; confirm audible game and real microphone in a local app.\"}";
     return o.str();
 }

@@ -210,7 +210,12 @@ std::string mix_session(const Endpoint& mic,const Endpoint& hp,const Endpoint& g
     catch(...){state.stop=true;SetEvent(wake.h);network.join();throw;}
     state.stop=true;SetEvent(wake.h);network.join();
     if(!state.error.empty())throw std::runtime_error(state.error);
-    return result;
+    std::ostringstream report;
+    report<<"{\"route\":"<<result<<",\"lan\":{\"connections\":"<<state.connections.load()
+      <<",\"disconnects\":"<<state.disconnects.load()<<",\"sent_packets\":"<<state.sent.load()
+      <<",\"received_packets\":"<<state.received.load()<<",\"concealed\":"<<state.concealed.load()
+      <<",\"capture_queue_drops\":"<<state.capture_drop.load()<<",\"jitter_ms\":"<<number(state.jitter_ms.load())<<"}}";
+    return report.str();
 }
 
 }

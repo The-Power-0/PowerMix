@@ -26,6 +26,39 @@ jobs:
           $source = [regex]::Replace($source, $pattern, $replacement)
           if ([regex]::IsMatch($source, $pattern)) { throw 'Installer call remains' }
           [IO.File]::WriteAllText($path, $source, [Text.UTF8Encoding]::new($false))
+      - name: Harden elevated companion USB/IP executable lookup
+        shell: pwsh
+        run: |
+          $path = 'virtual-cables/src/cmd/virtualcables/attach_windows.go'
+          $source = [IO.File]::ReadAllText($path)
+          $pattern = '(?s)func findUSBIPExecutable\(\) string \{.*?\n\}\r?\n'
+          if ([regex]::Matches($source, $pattern).Count -ne 1) { throw 'Unexpected USB/IP lookup source' }
+          $replacement = @'
+          func findUSBIPExecutable() string {
+              // Resolve Program Files from Windows, not the caller's PATH or environment.
+              id := windowsGUID{Data1: 0x905e63b6, Data2: 0xc1bf, Data3: 0x494e, Data4: [8]byte{0xb2,0x9c,0x65,0xb7,0x32,0xd3,0xd2,0x1a}}
+              var p *uint16
+              hr, _, _ := procSHGetKnownFolderPath.Call(uintptr(unsafe.Pointer(&id)), 0, 0, uintptr(unsafe.Pointer(&p)))
+              if int32(hr) != 0 || p == nil { return "" }
+              defer procCoTaskMemFree.Call(uintptr(unsafe.Pointer(p)))
+              var wide []uint16
+              for i := 0; i < 32768; i++ {
+                  c := *(*uint16)(unsafe.Add(unsafe.Pointer(p), i*2))
+                  if c == 0 { break }
+                  wide = append(wide, c)
+              }
+              if len(wide) == 0 || len(wide) == 32768 { return "" }
+              root := syscall.UTF16ToString(wide)
+              for _, dir := range []string{"USBip", "usbip-win2"} {
+                  candidate := filepath.Join(root, dir, "usbip.exe")
+                  if info, err := os.Stat(candidate); err == nil && !info.IsDir() { return candidate }
+              }
+              return ""
+          }
+          '@
+          $source = [regex]::Replace($source, $pattern, $replacement + "`n")
+          $source = $source.Replace('"syscall"', '"syscall"' + "`n" + '"unsafe"')
+          [IO.File]::WriteAllText($path, $source, [Text.UTF8Encoding]::new($false))
       - uses: actions/setup-go@v5
         with:
           cache: false
@@ -43,6 +76,7 @@ jobs:
       - name: Include upstream notices
         run: |
             Copy-Item virtual-cables/LICENSE.txt bundle/
+            if (Test-Path virtual-cables/LICENSES) { Copy-Item virtual-cables/LICENSES bundle/ -Recurse }
             $goRoot = (go env GOROOT).Trim()
             New-Item -ItemType Directory -Force bundle/go-notices | Out-Null
             Copy-Item (Join-Path $goRoot 'LICENSE'), (Join-Path $goRoot 'PATENTS') -Destination bundle/go-notices/

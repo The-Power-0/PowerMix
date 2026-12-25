@@ -23,12 +23,12 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path dist | Out-Null
-          Copy-Item build/Release/PowerMix.exe, README.md, LICENSE -Destination dist
-          Copy-Item driver -Recurse -Destination dist
+          Copy-Item build/Release/PowerMix.exe, build/Release/PowerMixLocalUI.exe, README.md, LICENSE -Destination dist
+          Copy-Item driver, docs -Recurse -Destination dist
           Get-FileHash dist/PowerMix.exe -Algorithm SHA256 | Format-List | Out-File dist/SHA256.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: PowerMix-v0.4.0-windows-x64
+          name: PowerMix-v0.5.0-windows-x64
           path: dist/
           if-no-files-found: error
       - name: Package experimental local UI
@@ -36,11 +36,11 @@ jobs:
         run: |
             New-Item -ItemType Directory -Path ui-dist | Out-Null
             Copy-Item build/Release/PowerMixLocalUI.exe, LICENSE -Destination ui-dist
-            "Experimental combined desktop route. No installer. Runtime unvalidated." | Set-Content ui-dist/EXPERIMENTAL.txt
+            "Experimental combined desktop route. Use Setup for dependency provisioning. Runtime unvalidated." | Set-Content ui-dist/EXPERIMENTAL.txt
             Get-FileHash ui-dist/PowerMixLocalUI.exe -Algorithm SHA256 | Format-List | Out-File ui-dist/SHA256.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: PowerMix-v0.4.0-desktop-experimental
+          name: PowerMix-v0.5.0-desktop-experimental
           path: ui-dist/
           if-no-files-found: error
 
@@ -66,7 +66,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: PowerMix-v0.4.0-windows-x64
+          name: PowerMix-v0.5.0-windows-x64
           path: bundle
       - uses: actions/download-artifact@v4
         with:
@@ -81,4 +81,37 @@ jobs:
         with:
           name: PowerMix-virtual-cables-experimental
           path: bundle/
+          if-no-files-found: error
+
+  installer:
+    needs: [build, virtual-cables-companion]
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: PowerMix-v0.5.0-windows-x64
+          path: setup-input
+      - uses: actions/download-artifact@v4
+        with:
+          name: virtual-cables-companion-experimental
+          path: setup-input/virtual-cables
+      - name: Validate pinned upstream driver installer signature (no execution)
+        shell: pwsh
+        run: ./installer/verify-dependency.ps1
+      - name: Compile PowerMix installer
+        shell: pwsh
+        run: |
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+          if (-not (Test-Path $iscc)) { throw 'Inno Setup compiler missing on hosted runner' }
+          & $iscc installer/PowerMix.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed: $LASTEXITCODE" }
+          $setup = 'installer-dist/PowerMix-0.5.0-alpha-Setup-x64.exe'
+          if (-not (Test-Path $setup)) { throw 'Expected setup output missing' }
+          Get-FileHash $setup -Algorithm SHA256 | Format-List | Out-File installer-dist/SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PowerMix-v0.5.0-alpha-installer-x64
+          path: installer-dist/
           if-no-files-found: error
