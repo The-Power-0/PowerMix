@@ -58,6 +58,10 @@ int main() {
         pm::ks_edge(graph,wave,unrelated);
         require(pm::ks_reachable(graph,{mic},false).contains(unrelated),"branch retained for ambiguity detection");
         require(pm::ks_probe_frames()==std::vector<unsigned>{24,48,72,96,120,144,192,240,480},"half-ms to ten-ms probe sweep");
+        require(pm::valid_cyclic_ring(4096,4,1920,192000),"plain cyclic allocation");
+        require(pm::valid_cyclic_ring(12,4,8,192000)&&!pm::valid_notification_ring(12,4,8,192000),"plain ring need not have two packets");
+        require(!pm::valid_cyclic_ring(4095,4,1920,192000),"misaligned plain ring");
+        require(!pm::valid_cyclic_ring(0,4,0,192000),"zero plain ring");
         require(pm::valid_notification_ring(256,8,192,384000),"aligned notification ring");
         require(!pm::valid_notification_ring(250,8,192,384000),"misaligned ring rejected");
         require(!pm::valid_notification_ring(128,8,192,384000),"undersized ring rejected");
@@ -121,7 +125,23 @@ int main() {
             stage.render==240&&stage.capture==0&&stage.profile==pm::WaveProfile::event_watchdog,"event profile render stage");
         require(pm::decode_wave_stage(72,stage)&&stage.capture==24&&stage.render==24&&
             stage.profile==pm::WaveProfile::spin_affinity,"smallest duplex spin profile");
-        require(!pm::decode_wave_stage(73,stage),"invalid stage rejected");
+        for(int format=0;format<2;format++){
+            for(int size=0;size<6;size++)for(bool spin:{false,true}){
+                require(pm::decode_wave_stage(pm::aligned_render_stage(format,size,spin),stage)&&
+                    stage.capture==0&&stage.render==pm::arch_render_frames[size]&&stage.render_notify&&
+                    stage.render_bits==(format?32u:16u)&&stage.profile==(spin?pm::WaveProfile::spin_affinity:pm::WaveProfile::hybrid),
+                    "exact render architecture stage");
+                for(int cap=0;cap<4;cap++){
+                    require(pm::decode_wave_stage(pm::aligned_duplex_stage(cap,format,size,spin),stage)&&
+                        stage.capture==pm::capture_sweep_frames[cap]&&stage.render==pm::arch_render_frames[size]&&
+                        stage.render_bits==(format?32u:16u)&&stage.render_notify&&
+                        stage.profile==(spin?pm::WaveProfile::spin_affinity:pm::WaveProfile::hybrid),"aligned duplex stage");
+                }
+            }
+            require(pm::decode_wave_stage(pm::plain_render_stage(format),stage)&&stage.capture==0&&stage.render==480&&
+                !stage.render_notify&&stage.render_bits==(format?32u:16u),"non-notification cyclic control");
+        }
+        require(!pm::decode_wave_stage(pm::max_wave_stage+1,stage),"invalid stage rejected");
         uint32_t next=0;
         require(pm::next_render_packet(0,0,next)&&next==1,"prime only packet zero then run");
         require(pm::next_render_packet(0,1,next)&&next==1,"do not submit duplicate");

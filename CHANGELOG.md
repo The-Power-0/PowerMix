@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.10 — Playback architecture lab
+
+- Compare aligned 256/480-frame notification allocations in two PCM formats; report exact requested and actual bytes, and accepted pin format.
+- Add traditional non-notification cyclic render controls using the documented allocation property, silence-only prefill and full cursor-based grading; do not promote controls to notification/duplex success.
+- Descend through aligned notification requests when a baseline succeeds, retaining format and retrying with the alternate profile.
+- Capture render exit KS state and driver play/write offsets; preserve the verified capture sweep and worker safety constraints.
+- Add unit coverage for plain ring validation and all architecture stage/duplex mappings.
+
 ## 0.1.9 — Playback recovery and adaptive verification
 
 - Poll render packet count independently of notifications; record startup submissions, notification starvation and independent progress stalls.

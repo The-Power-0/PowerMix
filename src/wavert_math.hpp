@@ -5,6 +5,9 @@
 #include <algorithm>
 #include <cstddef>
 namespace pm {
+inline bool valid_cyclic_ring(unsigned bytes,unsigned align,unsigned requested_bytes,unsigned limit_bytes){
+    return align&&bytes>0&&bytes>=requested_bytes&&bytes<=limit_bytes&&bytes%align==0;
+}
 inline bool valid_notification_ring(unsigned bytes,unsigned align,unsigned requested_bytes,unsigned limit_bytes){
     return align&&bytes>=requested_bytes&&bytes<=limit_bytes&&bytes%(align*2u)==0&&bytes/(align*2u)>0;
 }
@@ -98,16 +101,49 @@ inline const char* wave_profile_name(WaveProfile profile){
     }
     return "invalid";
 }
-struct WaveStage {unsigned capture=0,render=0;WaveProfile profile=WaveProfile::hybrid;};
+struct WaveStage {
+    unsigned capture=0,render=0;
+    WaveProfile profile=WaveProfile::hybrid;
+    unsigned render_bits=16;
+    bool render_notify=true;
+};
+// Keep the original stage IDs intact. Architecture stages add exact frame
+// requests, 16-bit or 24-valid-in-32 PCM, plain cyclic controls and duplex.
+inline constexpr unsigned arch_render_frames[]={480,256,192,96,64,32};
+inline constexpr unsigned capture_sweep_frames[]={240,96,48,24};
+inline constexpr int arch_render_start=73,plain_render_start=97,arch_duplex_start=99,max_wave_stage=194;
+inline int aligned_render_stage(int format,int size,bool spin=false){
+    return arch_render_start+(format*6+size)*2+int(spin);
+}
+inline int plain_render_stage(int format){return plain_render_start+format;}
+inline int aligned_duplex_stage(int capture,int format,int size,bool spin=false){
+    return arch_duplex_start+((capture*2+format)*6+size)*2+int(spin);
+}
 inline bool decode_wave_stage(int stage,WaveStage& out){
-    out={};if(stage<0||stage>72)return false;
+    out={};if(stage<0||stage>max_wave_stage)return false;
     if(!stage)return true;
-    const int base=(stage-1)%24+1;
-    out.profile=static_cast<WaveProfile>((stage-1)/24);
-    const unsigned frames[]={240,96,48,24};
-    if(base<=4)out.capture=frames[base-1];
-    else if(base<=8)out.render=frames[base-5];
-    else{int pair=base-9;out.capture=frames[pair/4];out.render=frames[pair%4];}
+    if(stage<=72){
+        const int base=(stage-1)%24+1;
+        out.profile=static_cast<WaveProfile>((stage-1)/24);
+        if(base<=4)out.capture=capture_sweep_frames[base-1];
+        else if(base<=8)out.render=capture_sweep_frames[base-5];
+        else{int pair=base-9;out.capture=capture_sweep_frames[pair/4];out.render=capture_sweep_frames[pair%4];}
+        return true;
+    }
+    if(stage<plain_render_start){
+        const int i=stage-arch_render_start;
+        out.profile=i%2?WaveProfile::spin_affinity:WaveProfile::hybrid;
+        out.render=arch_render_frames[(i/2)%6];out.render_bits=i/12?32u:16u;
+        return true;
+    }
+    if(stage<arch_duplex_start){
+        out.render=480;out.render_bits=stage==plain_render_start?16u:32u;out.render_notify=false;
+        out.profile=WaveProfile::event_watchdog;return true;
+    }
+    const int i=stage-arch_duplex_start;
+    out.profile=i%2?WaveProfile::spin_affinity:WaveProfile::hybrid;
+    out.render=arch_render_frames[(i/2)%6];out.render_bits=(i/12)%2?32u:16u;
+    out.capture=capture_sweep_frames[i/24];
     return true;
 }
 inline int wave_stage_id(int base,WaveProfile profile){return base+24*static_cast<int>(profile);}

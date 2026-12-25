@@ -2,7 +2,23 @@
 
 **Native Windows audio control and ultra-low-latency LAN voice — without additional hardware.**
 
-## v0.1.9 — Playback recovery and adaptive verification lab (experimental)
+## v0.1.10 — Playback architecture lab (experimental)
+
+The Lenovo v0.1.9 report passed strict 5.333 ms and 2 ms capture rings; active 1.333 ms and 0.667 ms capture were discovery-only because of a few ambiguous observation gaps. All three render scheduling profiles stalled at register position 960 bytes, with allocated size 1,024 bytes, one notification and packet count 1. The requested size was 960 bytes. This suggests an alignment or initialization hypothesis, not a proven cause.
+
+Option 12 now compares independent playback architectures before reusing the v0.1.9 capture sweep:
+
+- Request aligned notification rings of 256 and 480 frames (5.333 and 10 ms at 48 kHz), using both stereo PCM16 and 24-valid-bit PCM in 32-bit containers. Pin creation must accept the requested format, and actual buffer size is validated. Report requested/actual bytes, exact-match flag and format; no assumption that an aligned request guarantees an aligned allocation.
+- Test the separate KSPROPERTY_RTAUDIO_BUFFER traditional cyclic mode for both formats with a 480-frame request. It uses the driver's actual allocated ring, which may be much larger than the request. No notification registration or packet submissions in plain mode. Prefill silence only in STOP and observe mapped/IOCTL cursor progression through RUN. Require an unambiguous continuous trace; do not treat missing notifications as a fault in this mode. Plain mode is a control, not a low-latency notification or duplex candidate.
+- If a notification baseline passes, try aligned requests down to 192, 96, 64 and 32 frames; retry smaller failed sizes with the alternate bounded spin/hybrid profile. Reuse the successful format for the paired trial. Actual allocation, not the requested duration, is reported for every test.
+- Report exit KS state and both AUDIO_POSITION cursors for render to diagnose whether the stream is still RUN and the driver position agrees with the mapped register. Keep independent packet polling and startup submissions for notification mode.
+- Preserve the previous capture verification criteria and exploratory-only grade, per-worker isolation, safe cleanup, no live PCM writes, and no microphone samples read.
+
+**Retest:** restart Lenovo, close other audio apps, select option 12 and the physical Realtek endpoints, 5 seconds, RUN. Send the new PowerMix-report-wavert JSON and progress JSONL if interrupted. The additional playback controls can take longer; keep volume low. No production audio transport or acoustic latency measurement yet.
+
+Driver references: [notification allocation](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/portcls/nf-portcls-iminiportwavertstreamnotification-allocatebufferwithnotification), [traditional cyclic allocation](https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/ksproperty-rtaudio-buffer).
+
+## v0.1.9 — Playback recovery and adaptive verification lab (historical)
 
 The Lenovo v0.1.8 report confirmed validated mapped position registers on both pins. Capture ran five seconds with 19,880 position observations (99.90% observed byte progression), but one ambiguous gap prevented full verification. Render opened, entered RUN, and accepted packets 1 and 2 after packet zero was primed, but the mapped position then remained stationary and just one notification was observed. No active sub-ms or duplex result was established.
 
@@ -228,6 +244,7 @@ The portable core tests also compile on Linux (the application requires Windows)
 | 0.1.0 | Latency Lab, device discovery, shared-mode tests, LAN diagnostics |
 | 0.1.1 | Advanced exclusive and paired tests, experimental VB-Cable bridge |
 | 0.1.2 | Fine exclusive-period tuning, clock progression and synthetic CPU verification |
+| 0.1.10 | Exact-size playback controls, cyclic allocation, PCM format sweep |
 | 0.1.9 | Independent render packet polling, adaptive profiles, exploration grading and retries |
 | 0.1.8 | Validated mapped position register, bounded polling and render-first trials |
 | 0.1.7 | Legacy cursor progression verification and deferred playback priming |

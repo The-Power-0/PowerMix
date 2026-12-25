@@ -151,36 +151,60 @@ inline std::string wavert_supervised(const Endpoint& mic,const Endpoint& hp,int 
         auto end=r.json.find(",\"stage\":");
         return end!=std::string::npos&&r.json.substr(0,end).ends_with(",\"active_safe_to_continue\":true");
     };
-    int best_capture=-1,best_capture_exploratory=-1,best_render=-1;
-    bool unsafe=false;
-    WaveProfile render_profile=WaveProfile::hybrid,capture_profile=WaveProfile::hybrid;
+    int best_capture=-1,best_capture_exploratory=-1;
+    int best_render=-1,best_render_format=-1;
+    bool best_render_spin=false,unsafe=false;
+    bool plain_verified[2]={false,false};
+    WaveProfile capture_profile=WaveProfile::hybrid;
     WaveProfile verified_capture_profile=WaveProfile::hybrid;
     const char* sizes[]={"5ms","2ms","1ms","0.5ms"};
-    auto trial=[&](const std::string& label,int base,WaveProfile profile,int duration){
-        auto r=run(label+"_"+wave_profile_name(profile),wave_stage_id(base,profile),duration);
+    const char* render_sizes[]={"10ms","5.333ms","4ms","2ms","1.333ms","0.667ms"};
+    const char* formats[]={"pcm16","pcm24in32"};
+    auto run_safe=[&](const std::string& label,int id,int duration){
+        auto r=run(label,id,duration);
         if(!safe_to_continue(r))unsafe=true;
         return r;
     };
-    // Compare all three render profiles at baseline on normal failures, then
-    // descend with the working profile and at most two alternatives per size.
-    for(int i=0;i<4&&!unsafe;i++){
-        auto label=std::string("render_")+sizes[i];
-        auto r=trial(label,5+i,render_profile,seconds);
-        if(!pass(r)&&!unsafe){
-            WaveProfile alternate=render_profile==WaveProfile::hybrid?WaveProfile::event_watchdog:WaveProfile::hybrid;
-            r=trial(label+"_retry",5+i,alternate,seconds);
-            if(pass(r))render_profile=alternate;
-            else if(i==0&&!unsafe){
-                r=trial(label+"_retry2",5+i,WaveProfile::spin_affinity,seconds);
-                if(pass(r))render_profile=WaveProfile::spin_affinity;
-            }else if(i>0&&!unsafe&&alternate!=WaveProfile::spin_affinity&&render_profile!=WaveProfile::spin_affinity){
-                // At smaller rings a bounded spin may succeed where timers cannot.
-                r=trial(label+"_retry2",5+i,WaveProfile::spin_affinity,seconds);
-                if(pass(r))render_profile=WaveProfile::spin_affinity;
+    auto trial=[&](const std::string& label,int base,WaveProfile profile,int duration){
+        return run_safe(label+"_"+wave_profile_name(profile),wave_stage_id(base,profile),duration);
+    };
+    auto render_trial=[&](int format,int size,bool spin){
+        return run_safe(std::string("render_aligned_")+formats[format]+"_"+render_sizes[size]+
+            (spin?"_spin_affinity":"_hybrid"),aligned_render_stage(format,size,spin),seconds);
+    };
+    // 0.1.9 disproved a simple event/scheduling issue. First compare two exact
+    // size requests and two PCM formats, independently of the capture path.
+    // Run even the larger control if the exact 5.333 ms baseline passes.
+    for(int format=0;format<2&&!unsafe;format++){
+        for(int size:{1,0}){
+            if(unsafe)break;
+            auto r=render_trial(format,size,false);
+            if(pass(r)&&!unsafe){
+                if(best_render<0||size>best_render){best_render=size;best_render_format=format;best_render_spin=false;}
             }
         }
-        if(!pass(r)||unsafe)break;
-        best_render=i;
+    }
+    // Ordinary cyclic allocation is a separate control, not a notification
+    // streaming success or a low-latency candidate. Do not seed duplex from it.
+    for(int format=0;format<2&&!unsafe;format++){
+        auto r=run_safe(std::string("render_plain_cyclic_control_")+formats[format],plain_render_stage(format),seconds);
+        plain_verified[format]=pass(r)&&!unsafe;
+    }
+    // Descend only if notification playback actually progressed at a larger
+    // aligned size. Keep its accepted format; retry with bounded spin once.
+    if(best_render>=0&&!unsafe){
+        for(int i=best_render+1;i<6&&!unsafe;i++){
+            auto r=render_trial(best_render_format,i,best_render_spin);
+            if(!pass(r)&&!unsafe&&!best_render_spin){
+                r=render_trial(best_render_format,i,true);
+                if(pass(r))best_render_spin=true;
+            }else if(!pass(r)&&!unsafe&&best_render_spin){
+                r=render_trial(best_render_format,i,false);
+                if(pass(r))best_render_spin=false;
+            }
+            if(!pass(r)||unsafe)break;
+            best_render=i;
+        }
     }
     for(int i=0;i<4&&!unsafe;i++){
         auto label=std::string("capture_")+sizes[i];
@@ -205,18 +229,19 @@ inline std::string wavert_supervised(const Endpoint& mic,const Endpoint& hp,int 
     }
     bool direct_pair=false;int pair_capture=-1,pair_render=-1;
     if(best_capture>=0&&best_render>=0&&!unsafe){
-        // Use one common profile in duplex and try a mapped-spin affinity
-        // variant if the first attempt was a normal failure.
-        auto profile=verified_capture_profile==WaveProfile::spin_affinity||render_profile==WaveProfile::spin_affinity?
-            WaveProfile::spin_affinity:render_profile;
-        auto base=9+best_capture*4+best_render;
-        auto r=trial(std::string("duplex_")+sizes[best_capture]+"_"+sizes[best_render],base,profile,std::max(10,seconds));
+        bool spin=best_render_spin||verified_capture_profile==WaveProfile::spin_affinity;
+        auto pair_trial=[&](int cap,int render,bool use_spin,const char* label){
+            return run_safe(std::string(label)+"_"+sizes[cap]+"_"+formats[best_render_format]+"_"+render_sizes[render]+
+                (use_spin?"_spin_affinity":"_hybrid"),
+                aligned_duplex_stage(cap,best_render_format,render,use_spin),std::max(10,seconds));
+        };
+        auto r=pair_trial(best_capture,best_render,spin,"duplex_aligned");
         if(pass(r)&&!unsafe){direct_pair=true;pair_capture=best_capture;pair_render=best_render;}
         else if(!unsafe){
-            auto alternate=profile==WaveProfile::spin_affinity?WaveProfile::hybrid:WaveProfile::spin_affinity;
-            int a=std::max(0,best_capture-1),b=std::max(0,best_render-1);
-            r=trial(std::string("duplex_conservative_")+sizes[a]+"_"+sizes[b],9+a*4+b,alternate,std::max(10,seconds));
-            if(pass(r)&&!unsafe){direct_pair=true;pair_capture=a;pair_render=b;}
+            // Retry the same known format/size with the other profile instead
+            // of assuming that an unverified intermediate size will work.
+            r=pair_trial(best_capture,best_render,!spin,"duplex_aligned_retry");
+            if(pass(r)&&!unsafe){direct_pair=true;pair_capture=best_capture;pair_render=best_render;}
         }
     }
     bool fallback=!direct_pair;
@@ -224,14 +249,17 @@ inline std::string wavert_supervised(const Endpoint& mic,const Endpoint& hp,int 
     const int frames[]={240,96,48,24};
     o<<"],\"best_capture_requested_frames\":"<<(best_capture<0?"null":std::to_string(frames[best_capture]))
       <<",\"best_capture_exploratory_requested_frames\":"<<(best_capture_exploratory<0?"null":std::to_string(frames[best_capture_exploratory]))
-      <<",\"best_render_requested_frames\":"<<(best_render<0?"null":std::to_string(frames[best_render]))
+      <<",\"best_render_requested_frames\":"<<(best_render<0?"null":std::to_string(arch_render_frames[best_render]))
+      <<",\"best_render_container_bits\":"<<(best_render_format<0?"null":best_render_format==0?"16":"32")
+      <<",\"plain_cyclic_pcm16_control_verified\":"<<(plain_verified[0]?"true":"false")
+      <<",\"plain_cyclic_pcm24in32_control_verified\":"<<(plain_verified[1]?"true":"false")
       <<",\"verified_duplex\":"<<(direct_pair?"true":"false")
       <<",\"duplex_capture_requested_frames\":"<<(pair_capture<0?"null":std::to_string(frames[pair_capture]))
-      <<",\"duplex_render_requested_frames\":"<<(pair_render<0?"null":std::to_string(frames[pair_render]))
+      <<",\"duplex_render_requested_frames\":"<<(pair_render<0?"null":std::to_string(arch_render_frames[pair_render]))
       <<",\"stopped_allocation_sweep_skipped\":true"
       <<",\"direct_trials_stopped_for_safety\":"<<(unsafe?"true":"false")
       <<",\"wasapi_fallback_attempted\":"<<(fallback&&!unsafe?"true":"false")
-      <<",\"note\":\"Diagnostic only: validated read-only position register or IOCTL, capture packet metadata and silent render, no recorded/monitored voice or game audio. Smaller render sizes require verified progression; capture may descend after a separately labeled discovery-only trace. Only verified sizes seed duplex. Buffer duration is not acoustic latency. No new driver or system configuration changes.\"}";
+      <<",\"note\":\"Diagnostic only: validated read-only position register or IOCTL, capture packet metadata and silent render, no recorded/monitored voice or game audio. Aligned notification render sizes require verified progression; plain cyclic is separately graded and never seeds duplex; capture may descend after a separately labeled discovery-only trace. Only verified sizes seed duplex. Buffer duration is not acoustic latency. No new driver or system configuration changes.\"}";
     return o.str();
 }
 

@@ -449,7 +449,7 @@ std::string allocation_trial(const Filter& filter,const CandidatePin& p,unsigned
 #include "wavert_active.inc"
 
 }
-static std::string ks_impl(const Endpoint& mic,const Endpoint& hp,bool allocate,int active_capture,int active_render,int seconds,bool& verified,bool& discovery,bool& safe,WaveProfile profile){
+static std::string ks_impl(const Endpoint& mic,const Endpoint& hp,bool allocate,int active_capture,int active_render,int seconds,bool& verified,bool& discovery,bool& safe,WaveProfile profile,unsigned render_bits=16,bool render_notify=true){
     if(!mic.capture||hp.capture)throw std::runtime_error("Select physical capture and render endpoints");
     auto mp=topology_paths(mic),rp=topology_paths(hp);
     auto fs=filters(mp.paths,rp.paths);
@@ -586,7 +586,7 @@ static std::string ks_impl(const Endpoint& mic,const Endpoint& hp,bool allocate,
                 if(pin->capture)mask=first_cpu;
                 else mask=second_cpu?second_cpu:first_cpu;
             }
-            out=active_trial(fs[pin->filter],*pin,unsigned(frames),seconds,profile,mask);
+            out=active_trial(fs[pin->filter],*pin,unsigned(frames),seconds,profile,mask,render_bits,render_notify);
         };
         if(active_capture>0&&active_render>0){
             std::jthread a([&]{run(active_m,active_capture,m);});
@@ -616,12 +616,15 @@ std::string wavert_stage(const Endpoint& mic,const Endpoint& hp,int seconds,int 
     WaveStage trial;
     if(seconds<3||seconds>30||!decode_wave_stage(stage,trial))throw std::runtime_error("Invalid WaveRT diagnostic stage");
     bool verified=false,discovery=false,safe=true;
-    auto payload=ks_impl(mic,hp,stage==0,int(trial.capture),int(trial.render),seconds,verified,discovery,safe,trial.profile);
+    auto payload=ks_impl(mic,hp,stage==0,int(trial.capture),int(trial.render),seconds,verified,discovery,safe,trial.profile,trial.render_bits,trial.render_notify);
     return "{\"active_verified\":"+std::string(verified?"true":"false")+
         ",\"active_discovery_candidate\":"+(discovery?"true":"false")+
         ",\"active_safe_to_continue\":"+(safe?"true":"false")+
         ",\"stage\":"+std::to_string(stage)+",\"profile\":"+q(wave_profile_name(trial.profile))+
         ",\"capture_requested_frames\":"+std::to_string(trial.capture)+
-        ",\"render_requested_frames\":"+std::to_string(trial.render)+",\"diagnostics\":"+payload+"}";
+        ",\"render_requested_frames\":"+std::to_string(trial.render)+
+        ",\"render_container_bits\":"+(trial.render?std::to_string(trial.render_bits):"null")+
+        ",\"render_buffer_interface\":"+(trial.render?q(trial.render_notify?"notification":"plain_cyclic"):"null")+
+        ",\"diagnostics\":"+payload+"}";
 }
 }

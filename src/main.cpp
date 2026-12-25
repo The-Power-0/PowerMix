@@ -22,12 +22,12 @@ void banner(){
     HANDLE h=GetStdHandle(STD_OUTPUT_HANDLE);CONSOLE_SCREEN_BUFFER_INFO c{};
     bool console=GetConsoleScreenBufferInfo(h,&c)!=0;
     if(console)SetConsoleTextAttribute(h,FOREGROUND_RED|FOREGROUND_INTENSITY);
-    std::cout<<"POWERMIX  |  NATIVE AUDIO LAB  v0.1.9\n";
+    std::cout<<"POWERMIX  |  NATIVE AUDIO LAB  v0.1.10\n";
     if(console)SetConsoleTextAttribute(h,c.wAttributes);
     std::cout<<"Measure first. Optimize second.\n\n";
 }
 void help(){
-    std::cout<<"PowerMix 0.1.9 - native Windows audio and LAN diagnostics\n"
+    std::cout<<"PowerMix 0.1.10 - native Windows audio and LAN diagnostics\n"
              <<"  PowerMix.exe                 Interactive diagnostic menu\n"
              <<"  PowerMix.exe --scan          Query all active audio endpoints (no streams)\n"
              <<"  PowerMix.exe --probe INDEX [SECONDS]  Run explicit four-mode audio benchmark\n"
@@ -87,7 +87,7 @@ void report(const std::string& kind,const std::string& data) {
     auto sub=std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count()%1000;
     std::ostringstream name;name<<"PowerMix-report-"<<kind<<"-"<<std::put_time(&utc,"%Y%m%dT%H%M%S")<<"-"<<sub<<"Z.json";
     std::ostringstream date;date<<std::put_time(&utc,"%Y-%m-%dT%H:%M:%SZ");
-    auto json=pretty("{\"version\":\"0.1.9\",\"kind\":"+pm::q(kind)+",\"utc\":"+pm::q(date.str())+",\"result\":"+data+"}");
+    auto json=pretty("{\"version\":\"0.1.10\",\"kind\":"+pm::q(kind)+",\"utc\":"+pm::q(date.str())+",\"result\":"+data+"}");
     std::cout<<json<<"\n";
     std::ofstream out(name.str(),std::ios::binary);
     if(!out)throw std::runtime_error("Unable to write report in current folder");
@@ -127,7 +127,7 @@ void advanced(const pm::Endpoint& mic,const pm::Endpoint& headphones,int seconds
 void menu() {
     for(;;) {
         std::cout<<"\n1  Scan audio devices\n2  Test a selected audio device\n3  Listen for LAN benchmark\n"
-                 <<"4  Send LAN benchmark\n5  Analyze stereo acoustic recording\n6  Advanced mic + headphones (exclusive and shared)\n7  Experimental VB-Cable game bridge + mic (optional)\n8  Exclusive latency tuning\n9  Low-level timer audio lab\n10 Kernel Streaming topology + WaveRT probe (recommended)\n11 Scheduling and driver clock lab\n12 Adaptive WaveRT playback and capture lab (experimental)\n0  Exit\n";
+                 <<"4  Send LAN benchmark\n5  Analyze stereo acoustic recording\n6  Advanced mic + headphones (exclusive and shared)\n7  Experimental VB-Cable game bridge + mic (optional)\n8  Exclusive latency tuning\n9  Low-level timer audio lab\n10 Kernel Streaming topology + WaveRT probe (recommended)\n11 Scheduling and driver clock lab\n12 WaveRT playback architecture lab (experimental)\n0  Exit\n";
         try {
             auto choice=ask(L"Select: ");
             if(choice==L"0")return;
@@ -261,7 +261,7 @@ int wmain(int argc,wchar_t** argv) {
             const pm::Endpoint* mic=nullptr;const pm::Endpoint* hp=nullptr;
             for(const auto& ep:eps){if(ep.id==argv[2]&&ep.capture)mic=&ep;if(ep.id==argv[3]&&!ep.capture)hp=&ep;}
             if(!mic||!hp)throw std::runtime_error("Selected endpoint no longer active");
-            auto json=cmd==L"--wavert-stage"?pm::wavert_stage(*mic,*hp,bounded(argv[4],3,30),bounded(argv[5],0,72)):
+            auto json=cmd==L"--wavert-stage"?pm::wavert_stage(*mic,*hp,bounded(argv[4],3,30),bounded(argv[5],0,pm::max_wave_stage)):
                 pm::scheduling_stage(*mic,*hp,bounded(argv[4],5,120),bounded(argv[5],0,6));
             std::ofstream result(std::filesystem::path(argv[6]),std::ios::binary|std::ios::trunc);
             if(!result)throw std::runtime_error("Worker output unavailable");
