@@ -2,6 +2,27 @@
 
 **Native Windows audio control and ultra-low-latency LAN voice — without additional hardware.**
 
+## v0.1.2 — Exclusive Tuning Lab (recommended)
+
+The Lenovo 0.1.1 test validated 160-frame capture (3.333 ms) and 240-frame playback (5 ms) at 48 kHz stereo PCM16 simultaneously. The advertised 3 ms render period opened but stalled. This release searches intermediate periods; it does not assume 3 ms is achievable.
+
+### Start here: no VB-Cable or extra hardware
+
+1. Close CS2, Mumble, media apps and other audio clients. Plug in the EPOS H3.
+2. Run PowerMix.exe and choose **8 — Exclusive latency tuning (recommended)**. Select the physical **Microphone (Realtek(R) Audio)**, then **Headphones (Realtek(R) Audio)**.
+3. Use the defaults: 3 seconds per sweep, 30 seconds per verification phase, 1 synthetic CPU worker. Choose 0 workers for no synthetic stress. Type YES.
+4. Allow several minutes. The console shows each tested buffer and result. The program temporarily exclusively owns the endpoints. Output is silence, mic samples discarded, no settings changed or recording uploaded. Ctrl+C exits and releases devices but does not save an unfinished report.
+5. Share the generated **PowerMix-report-tuning-*.json** privately. Repeat on the other PC when appropriate.
+
+CLI: `PowerMix.exe --tune MIC_INDEX HEADPHONE_INDEX [SWEEP_SECONDS] [VERIFY_SECONDS] [WORKERS]`. Run --scan first; indices are not permanent.
+
+### Algorithm and limitations
+
+- Picks the first common supported rate in 48/44.1/96 kHz order. Sweeps at 0.25 ms intervals from the driver's minimum through 5 ms (plus longer fallback periods up to 20 ms); tracks alignment and skips repeat actual buffer sizes within a format/method. Tests up to two capture and three render PCM/float layout variants, retaining up to two functional periods per tested variant. Also compares the preferred render format with explicit zero PCM rather than the silent-buffer flag. All playback is silent.
+- Short trials check actual transferred-frame progression (95–105% of nominal), per-endpoint stalls even if the other stream remains active, callback lateness, timestamps, discontinuities, and IAudioClock position/QPC progression when available. An endpoint with no callback for 500 ms aborts that trial. Unreadable clocks cannot receive a strict recommendation. The audio thread uses MMCSS, and driver clock queries are throttled to roughly 20 Hz.
+- Tries up to six candidate pairs ordered by nominal combined period, including conservative alternatives. Each pair is verified for the selected duration without stress, then with the selected normal-priority synthetic CPU workers if enabled and the idle phase functionally passes. A strict recommendation requires sustained frames, no late callback indicators/errors/timeouts, MMCSS, and verified clocks in both requested phases. A functional candidate with warnings is listed separately for review. Search is bounded, not proof of a global minimum. If no pair passes, the report explicitly says so.
+- One synthetic worker is partial CPU pressure, not a CS2 frame-time or GPU test. Clock position and buffer periods are driver/software observations, not actual acoustic timing. The release has no voice engine or PowerMix virtual sound card yet. No third-party virtual cable is required for this test. Original options 1–7 remain optional.
+
 ## v0.1.1 — Advanced Latency Lab
 
 This release is a controlled experiment for the Realtek 10 ms shared / advertised 3 ms exclusive period found on the Lenovo and Acer. Start with the Lenovo. It is not yet a LAN voice client.
@@ -104,6 +125,7 @@ The portable core tests also compile on Linux (the application requires Windows)
 | --- | --- |
 | 0.1.0 | Latency Lab, device discovery, shared-mode tests, LAN diagnostics |
 | 0.1.1 | Advanced exclusive and paired tests, experimental VB-Cable bridge |
+| 0.1.2 | Fine exclusive-period tuning, clock progression and synthetic CPU verification |
 | 0.2.0 | Direct peer-to-peer PCM voice, secure transport, shared playback |
 | 0.3.0 | Adaptive buffering, packet loss handling, clock drift correction |
 | 0.4.0 | Same-room acoustic synchronization and measured end-to-end validation |

@@ -1,6 +1,11 @@
 #include "audio.hpp"
 #include "advanced.hpp"
 #include "bridge.hpp"
+#include "tuning.hpp"
+#include <thread>
+#include <atomic>
+#include <set>
+#include <tuple>
 #include <cstring>
 #include <array>
 #include "core.hpp"
@@ -238,3 +243,5 @@ std::string probe_audio(const Endpoint& ep,int seconds){
 }
 
 #include "advanced.inc"
+
+#include "tuning.inc"

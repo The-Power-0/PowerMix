@@ -66,7 +66,7 @@ struct Stream {
     ComPtr<IAudioRenderClient> render;
     Format shared_format;
     NativeFormat native{};
-    bool exclusive=false,raw=false,started=false;
+    bool exclusive=false,raw=false,started=false,explicit_zeros=false;
     UINT32 frames=0,period_frames=0;
     REFERENCE_TIME requested=0,aligned=0,min_device=0,default_device=0,latency=0;
     bool latency_ok=false;
@@ -84,7 +84,8 @@ struct Stream {
         else {
             check(client->GetService(IID_PPV_ARGS(render.GetAddressOf())),"Get render service");
             BYTE* b=nullptr;check(render->GetBuffer(frames,&b),"Prime render");
-            check(render->ReleaseBuffer(frames,AUDCLNT_BUFFERFLAGS_SILENT),"Prime silence");
+            if(explicit_zeros)std::memset(b,0,size_t(frames)*fmt()->nBlockAlign);
+            check(render->ReleaseBuffer(frames,explicit_zeros?0:AUDCLNT_BUFFERFLAGS_SILENT),"Prime silence");
         }
     }
     std::string info() {
@@ -99,8 +100,8 @@ struct Stream {
           ",\"driver_reported_stream_latency_ms\":"+(latency_ok?number(latency/10000.0):"null")+"}";
     }
 };
-std::unique_ptr<Stream> open_exclusive(const Endpoint& ep,const NativeFormat& format,REFERENCE_TIME period) {
-    auto s=std::make_unique<Stream>();s->exclusive=true;s->native=format;s->client=client_for(ep,false);
+std::unique_ptr<Stream> open_exclusive(const Endpoint& ep,const NativeFormat& format,REFERENCE_TIME period,bool explicit_zeros=false) {
+    auto s=std::make_unique<Stream>();s->exclusive=true;s->native=format;s->explicit_zeros=explicit_zeros;s->client=client_for(ep,false);
     check(s->client->GetDevicePeriod(&s->default_device,&s->min_device),"GetDevicePeriod");
     s->requested=period;auto* w=s->fmt();
     auto hr=s->client->Initialize(AUDCLNT_SHAREMODE_EXCLUSIVE,AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
@@ -259,6 +260,7 @@ void render_event(Stream& s,EventStats& st,BridgeQueue* queue,float gain,bool& p
             }
         }
     }
+    if(flags==AUDCLNT_BUFFERFLAGS_SILENT&&s.explicit_zeros){std::memset(b,0,size_t(n)*s.fmt()->nBlockAlign);flags=0;}
     check(s.render->ReleaseBuffer(n,flags),"Render ReleaseBuffer");st.frames+=n;
 }
 std::string run_streams(Stream* mic,Stream* out,Stream* cable,int seconds,int gain_percent) {

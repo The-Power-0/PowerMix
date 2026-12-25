@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.2 — Exclusive Tuning Lab
+
+- Fine 0.25 ms exclusive-period sweep; alternate PCM layouts and silent flag versus zero PCM.
+- Per-endpoint stall detection, actual transferred-frame progress and audio clock verification.
+- Bounded automatic full-duplex candidate selection, longer verification and opt-in synthetic CPU workers.
+- New option 8 and --tune CLI; no third-party virtual audio cable required.
+
 ## 0.1.1 — Advanced Latency Lab
 
 - Real exclusive-mode initialization, aligned-buffer retry and native PCM/float format matrix at 44.1/48/96 kHz.

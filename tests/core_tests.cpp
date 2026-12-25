@@ -1,5 +1,6 @@
 #include "core.hpp"
 #include "bridge.hpp"
+#include "tuning.hpp"
 #include <iostream>
 #include <random>
 int main() {
@@ -26,6 +27,17 @@ int main() {
         require(queue.count==2&&queue.dropped==1&&queue.peak==2,"bounded queue overflow");
         require(queue.pop()==pm::StereoFrame{3,4}&&queue.pop()==pm::StereoFrame{5,6},"stereo FIFO order");
         require(queue.pop()==pm::StereoFrame{}&&queue.missing==1,"underflow renders silence");
+        auto periods=pm::tuning_periods(30000,100000);
+        require(periods.front()==30000&&std::binary_search(periods.begin(),periods.end(),32500)&&
+                std::binary_search(periods.begin(),periods.end(),47500),"fine period sweep");
+        require(std::is_sorted(periods.begin(),periods.end())&&std::adjacent_find(periods.begin(),periods.end())==periods.end(),"period ordering");
+        require(pm::tuning_periods(60000,100000).front()==60000,"honor driver minimum");
+        require(pm::tuning_periods(210000,220000).empty(),"bounded sweep");
+        require(pm::progression_ok(pm::frame_progress_ratio(240000,48000,5)),"real-time progression");
+        require(!pm::progression_ok(pm::frame_progress_ratio(432,48000,5)),"stalled render rejection");
+        require(!pm::progression_ok(pm::frame_progress_ratio(159712,44100,5)),"slow render rejection");
+        require(pm::rank_less({3.333,4,1},{3.333,5,0}),"prefer lower aggregate period");
+        require(pm::rank_less({3.333,4,0},{3.333,4,1}),"prefer simpler format when tied");
         std::cout<<"Core tests passed\n"; return 0;
     } catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }
