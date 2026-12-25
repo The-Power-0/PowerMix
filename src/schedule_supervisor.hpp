@@ -18,7 +18,7 @@ struct Temp {
 };
 // Windows command-line quote rules: double backslashes immediately before
 // quote characters or the closing quote. No shell is used.
-inline std::wstring quoted(const std::wstring& arg){
+inline std::wstring quote_windows_arg(const std::wstring& arg){
     std::wstring out=L"\"";size_t slash=0;
     for(wchar_t c:arg){
         if(c==L'\\'){++slash;continue;}
@@ -40,8 +40,8 @@ inline ChildResult child(const Endpoint& mic,const Endpoint& hp,int seconds,int 
     DWORD n=GetModuleFileNameW(nullptr,exe.data(),DWORD(exe.size()));
     if(!n||n>=exe.size())return fail("Executable path unavailable",GetLastError());
     exe.resize(n);
-    std::wstring command=quoted(exe)+L" --schedule-stage "+quoted(mic.id)+L" "+quoted(hp.id)+L" "+
-        std::to_wstring(seconds)+L" "+std::to_wstring(stage)+L" "+quoted(temp.path.wstring());
+    std::wstring command=quote_windows_arg(exe)+L" --schedule-stage "+quote_windows_arg(mic.id)+L" "+quote_windows_arg(hp.id)+L" "+
+        std::to_wstring(seconds)+L" "+std::to_wstring(stage)+L" "+quote_windows_arg(temp.path.wstring());
     // Keep the worker lifetime scoped to the parent so closing PowerMix also
     // closes an active worker. Do not launch when that guarantee is unavailable.
     Handle job{CreateJobObjectW(nullptr,nullptr)};
