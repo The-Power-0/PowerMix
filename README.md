@@ -2,6 +2,14 @@
 
 **Native Windows audio control and ultra-low-latency LAN voice — without additional hardware.**
 
+## MixAmp branch status (work in progress)
+
+This branch is not a 0.4.0 or 0.5.0 release. It adds a tested mixer primitive and experimental microphone gain to the bounded local route. The game/chat mixer is not connected to live routing; the graphical interface is not implemented.
+
+In option 15, `+` and `-` adjust microphone gain from 0 to 200%, `M` mutes, and `Q` stops the test. Gain is smoothed and output is clipped. This local route and its controls have not been validated end to end with CS2 or the standalone setup.
+
+`PowerMixMixTests` exercises the mixer primitive through CTest. Passing unit tests does not establish device routing, latency, drift, or audio quality in use. Do not treat CI artifacts from this branch as releases.
+
 ## Experimental Virtual Cables route (branch prototype)
 
 Option 15 can use Virtual Cables and USBIP-Win2 in place of the experimental PowerMix driver. The experimental CI bundle includes a companion built from pinned upstream source; when no Virtual Cable endpoints are present, Option 15 can offer to launch it with explicit consent. USBIP is not bundled or installed by PowerMix, and the companion's unpinned installer action is disabled in this build. Installation, elevation, default-device restoration, stopping, and cleanup remain manual and unvalidated.
