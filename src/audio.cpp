@@ -253,3 +253,5 @@ std::string probe_audio(const Endpoint& ep,int seconds){
 #include "lowlevel.inc"
 
 #include "voice_audio.inc"
+
+#include "virtual_audio.inc"

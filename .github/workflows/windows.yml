@@ -24,10 +24,24 @@ jobs:
         run: |
           New-Item -ItemType Directory -Path dist | Out-Null
           Copy-Item build/Release/PowerMix.exe, README.md, LICENSE -Destination dist
+          Copy-Item driver -Recurse -Destination dist
           Get-FileHash dist/PowerMix.exe -Algorithm SHA256 | Format-List | Out-File dist/SHA256.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: PowerMix-v0.2.2-windows-x64
+          name: PowerMix-v0.3.0-windows-x64
           path: dist/
           if-no-files-found: error
 
+  driver:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build experimental WaveRT driver (no signing or install)
+        shell: pwsh
+        run: ./driver/build.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PowerMix-v0.3.0-driver-unsigned-x64
+          path: driver-dist/
+          if-no-files-found: error

@@ -4,6 +4,7 @@
 #include "schedule_supervisor.hpp"
 #include "network.hpp"
 #include "voice.hpp"
+#include "virtual_audio.hpp"
 #include "core.hpp"
 #include <windows.h>
 #include <objbase.h>
@@ -24,12 +25,12 @@ void banner(){
     HANDLE h=GetStdHandle(STD_OUTPUT_HANDLE);CONSOLE_SCREEN_BUFFER_INFO c{};
     bool console=GetConsoleScreenBufferInfo(h,&c)!=0;
     if(console)SetConsoleTextAttribute(h,FOREGROUND_RED|FOREGROUND_INTENSITY);
-    std::cout<<"POWERMIX  |  LAN VOICE + AUDIO LAB  v0.2.2\n";
+    std::cout<<"POWERMIX  |  LAN VOICE + AUDIO LAB  v0.3.0\n";
     if(console)SetConsoleTextAttribute(h,c.wAttributes);
     std::cout<<"Measure first. Optimize second.\n\n";
 }
 void help(){
-    std::cout<<"PowerMix 0.2.2 - native Windows LAN voice and audio diagnostics\n"
+    std::cout<<"PowerMix 0.3.0 - native Windows LAN voice and audio diagnostics\n"
              <<"  PowerMix.exe                 Interactive diagnostic menu\n"
              <<"  PowerMix.exe --voice MIC HEADPHONES LOCAL_IPV4 PEER_IPV4 [SECONDS; 0 = persistent] [--stable] --talk  LAN voice\n"
              <<"  PowerMix.exe --scan          Query all active audio endpoints (no streams)\n"
@@ -121,7 +122,7 @@ void report(const std::string& kind,const std::string& data) {
     auto sub=std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count()%1000;
     std::ostringstream name;name<<"PowerMix-report-"<<kind<<"-"<<std::put_time(&utc,"%Y%m%dT%H%M%S")<<"-"<<sub<<"Z.json";
     std::ostringstream date;date<<std::put_time(&utc,"%Y-%m-%dT%H:%M:%SZ");
-    auto json=pretty("{\"version\":\"0.2.2\",\"kind\":"+pm::q(kind)+",\"utc\":"+pm::q(date.str())+",\"result\":"+data+"}");
+    auto json=pretty("{\"version\":\"0.3.0\",\"kind\":"+pm::q(kind)+",\"utc\":"+pm::q(date.str())+",\"result\":"+data+"}");
     std::cout<<json<<"\n";
     std::ofstream out(name.str(),std::ios::binary);
     if(!out)throw std::runtime_error("Unable to write report in current folder");
@@ -161,7 +162,7 @@ void advanced(const pm::Endpoint& mic,const pm::Endpoint& headphones,int seconds
 void menu() {
     for(;;) {
         std::cout<<"\n1  Scan audio devices\n2  Test a selected audio device\n3  Listen for LAN benchmark\n"
-                 <<"4  Send LAN benchmark\n5  Analyze stereo acoustic recording\n6  Advanced mic + headphones (exclusive and shared)\n7  Experimental VB-Cable game bridge + mic (optional)\n8  Exclusive latency tuning\n9  Low-level timer audio lab\n10 Kernel Streaming topology + WaveRT probe (recommended)\n11 Scheduling and driver clock lab\n12 Final audio validation lab (experimental)\n13 Local acoustic chirp calibration (optional, audible)\n14 LIVE LAN VOICE (experimental)\n0  Exit\n";
+                 <<"4  Send LAN benchmark\n5  Analyze stereo acoustic recording\n6  Advanced mic + headphones (exclusive and shared)\n7  Experimental VB-Cable game bridge + mic (optional)\n8  Exclusive latency tuning\n9  Low-level timer audio lab\n10 Kernel Streaming topology + WaveRT probe (recommended)\n11 Scheduling and driver clock lab\n12 Final audio validation lab (experimental)\n13 Local acoustic chirp calibration (optional, audible)\n14 LIVE LAN VOICE (experimental)\n15 PowerMix virtual endpoint routing (driver required, local only)\n0  Exit\n";
         try {
             auto choice=ask(L"Select: ");
             if(choice==L"0")return;
@@ -205,6 +206,19 @@ void menu() {
                 if(ask(L"Type YES to start tuning: ")==L"YES")
                     report("tuning",pm::tune_audio(mic,hp,sweep.empty()?3:bounded(sweep,2,10),
                         verify.empty()?30:bounded(verify,5,120),workers.empty()?1:bounded(workers,0,4)));
+            }
+            else if(choice==L"15"){
+                auto eps=pm::endpoints();list_audio(eps);
+                unsigned virtual_count=0;for(const auto& ep:eps)if(ep.name.find("PowerMix")!=std::string::npos)++virtual_count;
+                if(virtual_count<3){std::cout<<"PowerMix driver endpoints not found. Do not select VB-Cable. See driver README.\n";continue;}
+                const auto& mic=select_endpoint(eps,L"Physical headset mic number: ",true);
+                const auto& hp=select_endpoint(eps,L"Physical headphones number: ",false);
+                const auto& game=select_endpoint(eps,L"PowerMix Game playback number: ",false);
+                const auto& feed=select_endpoint(eps,L"PowerMix Mic Feed playback number (internal): ",false);
+                const auto& vmic=select_endpoint(eps,L"PowerMix Microphone capture number: ",true);
+                auto sec=ask(L"Test seconds [120; max 600]: ");auto gain=ask(L"Game volume percent [20]: ");
+                std::cout<<"Set CS2 or a local player output to PowerMix Game and recording app input to PowerMix Microphone. Never set Mic Feed as default or as game output. No LAN voice in this isolated test. Physical mic and headphones exclusively opened; microphone will be accessible to apps selecting PowerMix Microphone. Lower volume.\n";
+                if(ask(L"Type ROUTE to begin: ")==L"ROUTE")report("virtual-route",pm::virtual_audio_test(mic,hp,game,feed,vmic,sec.empty()?120:bounded(sec,10,600),gain.empty()?20:unsigned(bounded(gain,0,100))));
             }
             else if(choice==L"14"){
                 auto eps=pm::endpoints();if(eps.empty())continue;

@@ -1,0 +1,120 @@
+; PowerMix WaveRT driver - experimental development package
+[Version]
+Signature="$Windows NT$"
+Class=MEDIA
+ClassGUID={4d36e96c-e325-11ce-bfc1-08002be10318}
+Provider=%Provider%
+DriverVer=12/25/2026,0.3.0.0
+CatalogFile=PowerMixAudio.cat
+PnpLockDown=1
+[Manufacturer]
+%Provider%=PowerMix,NT$ARCH$.10.0...22621
+[PowerMix.NT$ARCH$.10.0...22621]
+%Device%=PM,Root\PowerMixAudio
+[SourceDisksNames]
+1=%Disk%,,,
+[SourceDisksFiles]
+PowerMixAudio.sys=1
+[DestinationDirs]
+DriverCopy=13
+[DriverCopy]
+PowerMixAudio.sys
+[PM.NT]
+Include=ks.inf,wdmaudio.inf
+Needs=KS.Registration,WDMAUDIO.Registration
+CopyFiles=DriverCopy
+AddReg=PM.Registry
+[PM.Registry]
+HKR,,AssociatedFilters,,"wdmaud,swmidi,redbook"
+HKR,,Driver,,PowerMixAudio.sys
+HKR,Drivers,SubClasses,,"wave,midi,mixer"
+HKR,Drivers\wave\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\mixer\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\midi\wdmaud.drv,Driver,,wdmaud.drv
+HKR,MediaCategories\{6b8e7631-5d09-4f1e-bc61-ef051b394d2a},Name,,"PowerMix Microphone"
+[PM.NT.Interfaces]
+AddInterface=%Audio%,WaveSpeaker,WaveSpeaker.Interface
+AddInterface=%Render%,WaveSpeaker,WaveSpeaker.Interface
+AddInterface=%Realtime%,WaveSpeaker,WaveSpeaker.Interface
+AddInterface=%Audio%,TopologySpeaker,TopologySpeaker.Interface
+AddInterface=%Topology%,TopologySpeaker,TopologySpeaker.Interface
+AddInterface=%Audio%,WaveSpeakerHeadphone,WaveSpeakerHeadphone.Interface
+AddInterface=%Render%,WaveSpeakerHeadphone,WaveSpeakerHeadphone.Interface
+AddInterface=%Realtime%,WaveSpeakerHeadphone,WaveSpeakerHeadphone.Interface
+AddInterface=%Audio%,TopologySpeakerHeadphone,TopologySpeakerHeadphone.Interface
+AddInterface=%Topology%,TopologySpeakerHeadphone,TopologySpeakerHeadphone.Interface
+AddInterface=%Audio%,WaveMicIn,WaveMicIn.Interface
+AddInterface=%Capture%,WaveMicIn,WaveMicIn.Interface
+AddInterface=%Realtime%,WaveMicIn,WaveMicIn.Interface
+AddInterface=%Audio%,TopologyMicIn,TopologyMicIn.Interface
+AddInterface=%Topology%,TopologyMicIn,TopologyMicIn.Interface
+[WaveSpeaker.Interface]
+AddReg=WaveSpeaker.Registry
+[WaveSpeaker.Registry]
+HKR,,CLSID,,%Proxy%
+HKR,,FriendlyName,,"PowerMix Game"
+[TopologySpeaker.Interface]
+AddReg=TopologySpeaker.Registry
+[TopologySpeaker.Registry]
+HKR,,CLSID,,%Proxy%
+HKR,,FriendlyName,,"PowerMix Game"
+HKR,EP\0,%Association%,,%AnyNode%
+HKR,EP\0,%EventDriven%,0x00010001,1
+HKR,EP\0,%FriendlyName%,,"PowerMix Game"
+[WaveSpeakerHeadphone.Interface]
+AddReg=WaveSpeakerHeadphone.Registry
+[WaveSpeakerHeadphone.Registry]
+HKR,,CLSID,,%Proxy%
+HKR,,FriendlyName,,"PowerMix Mic Feed"
+[TopologySpeakerHeadphone.Interface]
+AddReg=TopologySpeakerHeadphone.Registry
+[TopologySpeakerHeadphone.Registry]
+HKR,,CLSID,,%Proxy%
+HKR,,FriendlyName,,"PowerMix Mic Feed"
+HKR,EP\0,%Association%,,%AnyNode%
+HKR,EP\0,%EventDriven%,0x00010001,1
+HKR,EP\0,%FriendlyName%,,"PowerMix Mic Feed"
+[WaveMicIn.Interface]
+AddReg=WaveMicIn.Registry
+[WaveMicIn.Registry]
+HKR,,CLSID,,%Proxy%
+HKR,,FriendlyName,,"PowerMix Microphone"
+[TopologyMicIn.Interface]
+AddReg=TopologyMicIn.Registry
+[TopologyMicIn.Registry]
+HKR,,CLSID,,%Proxy%
+HKR,,FriendlyName,,"PowerMix Microphone"
+HKR,EP\0,%Association%,,%AnyNode%
+HKR,EP\0,%EventDriven%,0x00010001,1
+HKR,EP\0,%FriendlyName%,,"PowerMix Microphone"
+[PM.NT.Services]
+AddService=PowerMixAudio,0x00000002,PM.Service
+[PM.Service]
+DisplayName=%Device%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%13%\PowerMixAudio.sys
+[PM.NT.HW]
+AddReg=PM.Hardware
+[PM.Hardware]
+HKR,,DeviceType,0x10001,0x0000001D
+HKR,,Security,,"D:P(A;;GA;;;SY)(A;;GRGWGX;;;BA)(A;;GRGWGX;;;WD)(A;;GRGWGX;;;RC)"
+[PM.NT.Wdf]
+KmdfService=PowerMixAudio,PM.Wdf
+[PM.Wdf]
+KmdfLibraryVersion=$KMDFVERSION$
+[Strings]
+Provider="The Power"
+Device="PowerMix Virtual Audio"
+Disk="PowerMix Driver"
+Proxy="{17CCA71B-ECD7-11D0-B908-00A0C9223196}"
+Audio="{6994AD04-93EF-11D0-A3CC-00A0C9223196}"
+Render="{65E8773E-8F56-11D0-A3B9-00A0C9223196}"
+Capture="{65E8773D-8F56-11D0-A3B9-00A0C9223196}"
+Realtime="{EB115FFC-10C8-4964-831D-6DCB02E6F23F}"
+Topology="{DDA54A40-1E4C-11D1-A050-405705C10000}"
+Association="{1DA5D803-D492-4EDD-8C23-E0C0FFEE7F0E},2"
+EventDriven="{1DA5D803-D492-4EDD-8C23-E0C0FFEE7F0E},7"
+FriendlyName="{A45C254E-DF1C-4EFD-8020-67D146A850E0},14"
+AnyNode="{00000000-0000-0000-0000-000000000000}"

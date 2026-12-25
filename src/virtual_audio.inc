@@ -1,0 +1,110 @@
+// Included in audio.cpp after the existing WASAPI helpers.
+#include "virtual_audio.hpp"
+#include <conio.h>
+namespace pm {
+namespace {
+bool pm_endpoint(const Endpoint& ep){return ep.name.find("PowerMix")!=std::string::npos;}
+std::unique_ptr<Stream> open_pm_game_loopback(const Endpoint& ep){
+    auto s=std::make_unique<Stream>();s->client=client_for(ep,false,AudioCategory_GameMedia);
+    s->shared_format=mix_format(s->client.Get());auto* w=s->fmt();
+    if(!bridge_format(w)||w->nSamplesPerSec!=48000)throw std::runtime_error("PowerMix Game must use 48 kHz stereo");
+    check(s->client->GetDevicePeriod(&s->default_device,&s->min_device),"Game GetDevicePeriod");
+    check(s->client->Initialize(AUDCLNT_SHAREMODE_SHARED,AUDCLNT_STREAMFLAGS_LOOPBACK|AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+        0,0,w,nullptr),"PowerMix Game loopback initialize");
+    Endpoint capture=ep;capture.capture=true;s->init_services(capture);return s;
+}
+std::unique_ptr<Stream> open_pm_feed(const Endpoint& ep){
+    auto f=candidate(48000,2,16,16,false,true);
+    auto c=client_for(ep,false);REFERENCE_TIME normal=0,minimum=0;
+    check(c->GetDevicePeriod(&normal,&minimum),"Mic Feed GetDevicePeriod");
+    return open_exclusive(ep,f,std::max<REFERENCE_TIME>(minimum,50000),true);
+}
+void pm_local_capture(Stream& s,BridgeQueue& queue,uint64_t& frames,uint64_t& discontinuities,bool microphone){
+    auto* w=s.fmt();
+    for(unsigned j=0;j<64;j++){
+        if(!s.exclusive){UINT32 next=0;check(s.capture->GetNextPacketSize(&next),"Virtual capture next packet");if(!next)break;}
+        BYTE* data=nullptr;UINT32 n=0;DWORD flags=0;UINT64 frame=0,ts=0;
+        auto hr=s.capture->GetBuffer(&data,&n,&flags,&frame,&ts);if(hr==AUDCLNT_S_BUFFER_EMPTY)break;
+        check(hr,"Virtual capture buffer");
+        if(frames&&(flags&AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY)){++discontinuities;queue.read=queue.count=0;}
+        for(UINT32 i=0;i<n;i++){
+            StereoFrame f{};
+            if(data&&!(flags&AUDCLNT_BUFFERFLAGS_SILENT)){
+                const BYTE* p=data+size_t(i)*w->nBlockAlign;f[0]=decode(p,w);f[1]=w->nChannels==2?decode(p+w->wBitsPerSample/8,w):f[0];
+                if(!std::isfinite(f[0]))f[0]=0;if(!std::isfinite(f[1]))f[1]=0;
+                if(microphone)f[0]=f[1]=.5f*(f[0]+f[1]);
+            }
+            queue.push(f);
+        }
+        frames+=n;check(s.capture->ReleaseBuffer(n),"Virtual capture release");
+        if(s.exclusive)break;
+    }
+}
+void pm_local_render(Stream& s,BridgeQueue& queue,uint64_t& rendered,float gain,bool muted){
+    const UINT32 n=s.frames;BYTE* data=nullptr;auto* w=s.fmt();
+    // Prefer newest frames; never allow game or microphone backlog to grow.
+    while(queue.count>size_t(n)*2)queue.pop(),++queue.dropped;
+    check(s.render->GetBuffer(n,&data),"Virtual route render buffer");
+    for(UINT32 i=0;i<n;i++){
+        auto f=queue.pop();auto* p=data+size_t(i)*w->nBlockAlign;
+        encode(p,w,muted?0.f:f[0]*gain);encode(p+w->wBitsPerSample/8,w,muted?0.f:f[1]*gain);
+    }
+    check(s.render->ReleaseBuffer(n,0),"Virtual route render release");rendered+=n;
+}
+}
+std::string virtual_audio_test(const Endpoint& mic,const Endpoint& headphones,const Endpoint& game,const Endpoint& feed,const Endpoint& virtual_mic,int seconds,unsigned gain){
+    if(!mic.capture||headphones.capture||game.capture||feed.capture||!virtual_mic.capture||pm_endpoint(mic)||pm_endpoint(headphones)||
+        !pm_endpoint(game)||!pm_endpoint(feed)||!pm_endpoint(virtual_mic)||game.id==feed.id||
+        mic.id==virtual_mic.id||headphones.id==game.id||headphones.id==feed.id||seconds<10||seconds>600||gain>100)
+        throw std::runtime_error("Select two physical and three distinct PowerMix endpoints");
+    auto mc=survey(mic),hc=survey(headphones);
+    auto m=open_exclusive(mic,best_low_format(mc,true,48000),std::max<REFERENCE_TIME>(mc.minimum,30000),false);
+    auto hp=open_exclusive(headphones,best_low_format(hc,false,48000),std::max<REFERENCE_TIME>(hc.minimum,50000),true);
+    auto game_in=open_pm_game_loopback(game);auto mic_out=open_pm_feed(feed);
+    auto check_mic=open_shared(virtual_mic,false,AudioCategory_Communications);
+    if(m->fmt()->nSamplesPerSec!=48000||m->fmt()->nChannels<1||m->fmt()->nChannels>2||
+        (!pcm_format(m->fmt())&&!floating_format(m->fmt()))||!bridge_format(hp->fmt())||hp->fmt()->nSamplesPerSec!=48000||
+        check_mic->fmt()->nSamplesPerSec!=48000||check_mic->fmt()->nChannels!=1||
+        (!pcm_format(check_mic->fmt())&&!floating_format(check_mic->fmt())))
+        throw std::runtime_error("Virtual route requires 48 kHz physical devices and virtual mono microphone");
+    BridgeQueue game_queue(1920),mic_queue(1920);
+    Mmcss priority;voice_high_priority(priority);
+    // Each route has independent buffers. No microphone monitoring, game-to-mic or network.
+    hp->start();mic_out->start();game_in->start();m->start();check_mic->start();
+    HANDLE handles[]={hp->event.h,mic_out->event.h,game_in->event.h,m->event.h,check_mic->event.h};
+    uint64_t game_frames=0,mic_frames=0,hp_frames=0,feed_frames=0,game_discont=0,mic_discont=0,monitor_frames=0,monitor_signal=0;
+    auto end=Clock::now()+std::chrono::seconds(seconds);bool muted=false;
+    std::cout<<"Routing game to physical headphones and physical mic to PowerMix Microphone. Q stops, M mutes mic. No LAN.\n"<<std::flush;
+    while(Clock::now()<end){
+        if(_kbhit()){auto k=_getch();if(k=='q'||k=='Q')break;if(k=='m'||k=='M'){muted=!muted;mic_queue.read=mic_queue.count=0;std::cout<<(muted?"Mic muted\n":"Mic live\n");}}
+        auto wait=WaitForMultipleObjects(5,handles,FALSE,100);
+        if(wait==WAIT_FAILED)throw std::runtime_error("Virtual route event wait failed");
+        if(wait==WAIT_TIMEOUT)continue;
+        switch(wait-WAIT_OBJECT_0){
+            case 0:pm_local_render(*hp,game_queue,hp_frames,float(gain)/100,false);break;
+            case 1:pm_local_render(*mic_out,mic_queue,feed_frames,1.f,muted);break;
+            case 2:pm_local_capture(*game_in,game_queue,game_frames,game_discont,false);break;
+            case 3:pm_local_capture(*m,mic_queue,mic_frames,mic_discont,true);if(muted)mic_queue.read=mic_queue.count=0;break;
+            case 4:
+                for(unsigned i=0;i<64;i++){
+                    UINT32 n=0;check(check_mic->capture->GetNextPacketSize(&n),"Virtual mic monitor");if(!n)break;
+                    BYTE* data=nullptr;DWORD flags=0;UINT64 pos=0,ts=0;
+                    auto hr=check_mic->capture->GetBuffer(&data,&n,&flags,&pos,&ts);if(hr==AUDCLNT_S_BUFFER_EMPTY)break;check(hr,"Virtual mic monitor buffer");
+                    if(data&&!(flags&AUDCLNT_BUFFERFLAGS_SILENT)){
+                        auto* w=check_mic->fmt();for(UINT32 j=0;j<n;j++)if(std::abs(decode(data+size_t(j)*w->nBlockAlign,w))>.005f)++monitor_signal;
+                    }
+                    monitor_frames+=n;check(check_mic->capture->ReleaseBuffer(n),"Virtual mic monitor release");
+                }break;
+        }
+    }
+    check_mic->stop();m->stop();game_in->stop();mic_out->stop();hp->stop();
+    std::ostringstream o;o<<"{\"game_frames\":"<<game_frames<<",\"physical_mic_frames\":"<<mic_frames
+        <<",\"headphones_frames\":"<<hp_frames<<",\"mic_feed_frames\":"<<feed_frames<<",\"virtual_mic_monitor_frames\":"<<monitor_frames
+        <<",\"virtual_mic_non_silent_frames\":"<<monitor_signal<<",\"game_discontinuities\":"<<game_discont<<",\"mic_discontinuities\":"<<mic_discont
+        <<",\"game_queue_drops\":"<<game_queue.dropped<<",\"mic_queue_drops\":"<<mic_queue.dropped<<",\"game_queue_missing\":"<<game_queue.missing
+        <<",\"mic_queue_missing\":"<<mic_queue.missing<<",\"physical_mic\":"<<m->info()<<",\"physical_headphones\":"<<hp->info()
+        <<",\"game_loopback\":"<<game_in->info()<<",\"mic_feed\":"<<mic_out->info()<<",\"virtual_mic\":"<<check_mic->info()
+        <<",\"note\":\"Frame counts are not proof of acoustic latency or source correlation; confirm audible game and real microphone in a local app.\"}";
+    return o.str();
+}
+}

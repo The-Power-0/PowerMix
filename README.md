@@ -2,6 +2,13 @@
 
 **Native Windows audio control and ultra-low-latency LAN voice — without additional hardware.**
 
+## v0.3.0 — First-party virtual audio driver foundation (experimental)
+
+- Reproducible PowerMix WaveRT driver source based on pinned Microsoft SysVAD (MS-PL), with distinct PowerMix Game, PowerMix Microphone, and internal PowerMix Mic Feed interfaces. Bounded 48 kHz PCM routes, no sample tone generator, no PCM files.
+- New **Option 15** isolated local audio routing test: game loopback → exclusive physical headphones; exclusive physical microphone → internal feeder → virtual microphone. No game-to-microphone path, no LAN in this test.
+- Option 14 remains the 0.2.2 persistent LAN voice engine; no driver is needed for this mode. Combining virtual routes with LAN voice, independent game/chat mix, and production driver signing are not implemented in this milestone.
+- Driver build and portable build are separate. Driver package is unsigned development output if WDK compilation/catalog generation succeeds; do not install on normal gaming PCs. See [driver/README.md](driver/README.md) for scope and requirements. Actual driver loading, Windows endpoint enumeration, CS2 routing and latency are not yet validated.
+
 ## v0.2.2 — Persistent LAN voice and device profiles (experimental)
 
 - Option 14 can run continuously (duration 0, default for new profiles) or for 10–3600 seconds. Q or Ctrl+C stops and generates the local report. Initial connection waits indefinitely in persistent mode.

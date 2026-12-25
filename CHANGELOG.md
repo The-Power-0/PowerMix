@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.0 — Virtual audio driver foundation
+
+- Pinned SysVAD derivative with separate bounded game and mic routes plus an internal injection endpoint.
+- New local routing lab; unchanged LAN voice engine.
+- Separate WDK build and unsigned development package. Driver load, CS2, integrated mixing and production signing remain unvalidated/planned.
+
 ## 0.2.2 — Persistent voice and reconnect
 
 - Opt-in local profiles keyed by endpoint IDs; persistent duration and explicit TALK on every launch.
