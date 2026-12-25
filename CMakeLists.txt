@@ -21,3 +21,6 @@ if(WIN32)
   add_test(NAME PowerMixWorkerIsolation COMMAND PowerMix --self-test-supervisor)
 endif()
 
+add_executable(PowerMixMixTests tests/mix_tests.cpp)
+target_include_directories(PowerMixMixTests PRIVATE src)
+add_test(NAME PowerMixMix COMMAND PowerMixMixTests)
