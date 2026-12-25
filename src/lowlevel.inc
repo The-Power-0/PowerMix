@@ -348,9 +348,10 @@ std::string device_clock_probe(const Endpoint& ep){
     }catch(const std::exception& e){return "{\"error\":"+q(e.what())+"}";}
 }
 }
-std::string scheduling_audio(const Endpoint& mic,const Endpoint& hp,int seconds){
+std::string scheduling_stage(const Endpoint& mic,const Endpoint& hp,int seconds,int stage){
     if(!mic.capture||hp.capture)throw std::runtime_error("Select physical capture and render endpoints");
-    if(seconds<5||seconds>120)throw std::runtime_error("Invalid scheduling test duration");
+    if(seconds<5||seconds>120||stage<0||stage>6)throw std::runtime_error("Invalid scheduling stage");
+    if(stage>=5)return device_clock_probe(stage==5?mic:hp);
     auto mc=survey(mic),rc=survey(hp);
     unsigned rate=0;
     for(unsigned hz:{48000u,44100u,96000u})
@@ -373,28 +374,19 @@ std::string scheduling_audio(const Endpoint& mic,const Endpoint& hp,int seconds)
         {"event_high_hybrid_clock_poll",{true,true,true},false},
         {"event_high_distinct_logical_cpus_hybrid",{true,true,true},true}
     };
-    std::ostringstream o;o<<"{\"microphone\":"<<q(mic.name)<<",\"headphones\":"<<q(hp.name)
-      <<",\"rate_hz\":"<<rate<<",\"seconds_per_trial\":"<<seconds<<",\"distinct_affinity_available\":"<<(second_cpu?"true":"false");
-    std::cout<<"  Shared-mode hardware device position probes...\n"<<std::flush;
-    std::string dc_m,dc_r;
-    {std::jthread a([&]{dc_m=device_clock_probe(mic);});std::jthread b([&]{dc_r=device_clock_probe(hp);});}
-    o<<",\"shared_device_clock\":{\"capture\":"<<dc_m<<",\"render\":"<<dc_r<<"},\"trials\":[";
-    bool first=true;
-    for(auto t:trials){
-        if(!first)o<<",";first=false;
-        o<<"{\"profile\":"<<q(t.name);
-        if(t.separate&&!second_cpu){o<<",\"skipped\":\"Two distinct allowed logical processors unavailable\"}";continue;}
-        std::cout<<"  Scheduling profile "<<t.name<<"...\n"<<std::flush;
-        LowResult cap,render;
-        {std::jthread a([&]{cap=event_worker(mic,mf,mp,seconds,false,t.config,t.separate?first_cpu:0);});
-         std::jthread b([&]{render=event_worker(hp,rf,rp,seconds,true,t.config,t.separate?second_cpu:0);});}
-        auto overlap=std::max(0.0,std::chrono::duration<double>(std::min(cap.end,render.end)-std::max(cap.start,render.start)).count());
-        bool functional=overlap>=seconds*.9&&cap.functional&&render.functional;
-        o<<",\"capture\":"<<cap.json<<",\"render\":"<<render.json<<",\"overlap_seconds\":"<<number(overlap)
-          <<",\"functional_pair\":"<<(functional?"true":"false")<<",\"strict_pair\":"<<(functional&&cap.strict&&render.strict?"true":"false")<<"}";
-    }
-    o<<"],\"note\":"<<q("Event-driven exclusive playback/capture; explicit PCM zeros and discarded capture. Hybrid waits sample WASAPI stream position between events. Shared IAudioClock2 device position is separate and does not establish exclusive DMA cadence or acoustic latency. Logical CPU affinity is temporary and not P-core or physical-core verified; no system power, priority or device settings changed. No game or synthetic load in this test.")<<"}";
+    auto t=trials[size_t(stage)];
+    std::ostringstream o;o<<"{\"profile\":"<<q(t.name)<<",\"rate_hz\":"<<rate
+        <<",\"distinct_affinity_available\":"<<(second_cpu?"true":"false");
+    if(t.separate&&!second_cpu){o<<",\"skipped\":\"Two distinct allowed logical processors unavailable\"}";return o.str();}
+    LowResult cap,render;
+    {std::jthread a([&]{cap=event_worker(mic,mf,mp,seconds,false,t.config,t.separate?first_cpu:0);});
+     std::jthread b([&]{render=event_worker(hp,rf,rp,seconds,true,t.config,t.separate?second_cpu:0);});}
+    double overlap=0;
+    if(cap.start!=Clock::time_point{}&&render.start!=Clock::time_point{})
+        overlap=std::max(0.0,std::chrono::duration<double>(std::min(cap.end,render.end)-std::max(cap.start,render.start)).count());
+    bool functional=overlap>=seconds*.9&&cap.functional&&render.functional;
+    o<<",\"capture\":"<<cap.json<<",\"render\":"<<render.json<<",\"overlap_seconds\":"<<number(overlap)
+      <<",\"functional_pair\":"<<(functional?"true":"false")<<",\"strict_pair\":"<<(functional&&cap.strict&&render.strict?"true":"false")<<"}";
     return o.str();
 }
-
 }

@@ -1,0 +1,114 @@
+#pragma once
+// Only used by main.cpp on Windows.
+#include "audio.hpp"
+#include "core.hpp"
+#include <windows.h>
+#include <filesystem>
+#include <iostream>
+#include <chrono>
+namespace pm {
+namespace schedule_detail {
+struct Handle {
+    HANDLE h{};
+    ~Handle(){if(h&&h!=INVALID_HANDLE_VALUE)CloseHandle(h);}
+};
+struct Temp {
+    std::filesystem::path path;
+    ~Temp(){if(!path.empty()){std::error_code ignored;std::filesystem::remove(path,ignored);}}
+};
+// Windows command-line quote rules: double backslashes immediately before
+// quote characters or the closing quote. No shell is used.
+inline std::wstring quoted(const std::wstring& arg){
+    std::wstring out=L"\"";size_t slash=0;
+    for(wchar_t c:arg){
+        if(c==L'\\'){++slash;continue;}
+        if(c==L'"'){out.append(slash*2+1,L'\\');out+=c;}
+        else{out.append(slash,L'\\');out+=c;}
+        slash=0;
+    }
+    out.append(slash*2,L'\\');out+=L'"';return out;
+}
+struct ChildResult { bool ok=false;std::string json; };
+inline ChildResult child(const Endpoint& mic,const Endpoint& hp,int seconds,int stage){
+    auto fail=[](const std::string& msg,DWORD error){return ChildResult{false,"{\"error\":"+q(msg)+",\"win32_error\":"+std::to_string(error)+"}"};};
+    wchar_t dir[MAX_PATH]{},file[MAX_PATH]{};
+    auto len=GetTempPathW(MAX_PATH,dir);
+    if(!len||len>=MAX_PATH)return fail("Temporary path unavailable",GetLastError());
+    if(!GetTempFileNameW(dir,L"PMX",0,file))return fail("Create temporary file failed",GetLastError());
+    Temp temp{file};
+    std::wstring exe(32768,L'\0');
+    DWORD n=GetModuleFileNameW(nullptr,exe.data(),DWORD(exe.size()));
+    if(!n||n>=exe.size())return fail("Executable path unavailable",GetLastError());
+    exe.resize(n);
+    std::wstring command=quoted(exe)+L" --schedule-stage "+quoted(mic.id)+L" "+quoted(hp.id)+L" "+
+        std::to_wstring(seconds)+L" "+std::to_wstring(stage)+L" "+quoted(temp.path.wstring());
+    // Keep the worker lifetime scoped to the parent so closing PowerMix also
+    // closes an active worker. Do not launch when that guarantee is unavailable.
+    Handle job{CreateJobObjectW(nullptr,nullptr)};
+    if(!job.h)return fail("Create worker job failed",GetLastError());
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags=JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if(!SetInformationJobObject(job.h,JobObjectExtendedLimitInformation,&limits,sizeof(limits)))
+        return fail("Configure worker job failed",GetLastError());
+    STARTUPINFOW si{};si.cb=sizeof(si);PROCESS_INFORMATION pi{};
+    if(!CreateProcessW(exe.c_str(),command.data(),nullptr,nullptr,FALSE,
+            CREATE_NO_WINDOW|CREATE_SUSPENDED,nullptr,nullptr,&si,&pi))return fail("Create worker process failed",GetLastError());
+    Handle process{pi.hProcess},thread{pi.hThread};
+    if(!AssignProcessToJobObject(job.h,process.h)){
+        auto error=GetLastError();TerminateProcess(process.h,1);WaitForSingleObject(process.h,5000);
+        return fail("Assign worker job failed",error);
+    }
+    if(ResumeThread(thread.h)==DWORD(-1))return fail("Resume worker process failed",GetLastError());
+    auto wait=WaitForSingleObject(process.h,DWORD((seconds*2+30)*1000));
+    if(wait!=WAIT_OBJECT_0){
+        auto error=wait==WAIT_TIMEOUT?ERROR_TIMEOUT:GetLastError();
+        TerminateJobObject(job.h,1);WaitForSingleObject(process.h,5000);
+        return fail("Worker timed out or wait failed",error);
+    }
+    DWORD code=0;
+    if(!GetExitCodeProcess(process.h,&code))return fail("Read worker exit code failed",GetLastError());
+    std::ostringstream hex;hex<<"0x"<<std::uppercase<<std::hex<<code;
+    if(code!=0)return {false,"{\"error\":\"Worker exited unsuccessfully\",\"exit_code\":"+std::to_string(code)+",\"exit_code_hex\":"+q(hex.str())+"}"};
+    std::error_code ec;auto size=std::filesystem::file_size(temp.path,ec);
+    if(ec||size<2||size>1024*1024)return fail("Missing or invalid worker report",ERROR_INVALID_DATA);
+    std::ifstream in(temp.path,std::ios::binary);
+    std::string payload((std::istreambuf_iterator<char>(in)),std::istreambuf_iterator<char>());
+    if(payload.size()!=size||payload.front()!='{'||payload.back()!='}')return fail("Incomplete worker report",ERROR_INVALID_DATA);
+    return {true,std::move(payload)};
+}
+}
+inline std::string scheduling_supervised(const Endpoint& mic,const Endpoint& hp,int seconds,bool experimental_clock){
+    if(!mic.capture||hp.capture||seconds<5||seconds>120)throw std::runtime_error("Invalid scheduling endpoints or duration");
+    std::ostringstream filename;filename<<"PowerMix-schedule-progress-"
+        <<std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()
+        <<"-"<<GetCurrentProcessId()<<".jsonl";
+    std::ofstream journal(filename.str(),std::ios::binary|std::ios::trunc);
+    if(!journal)throw std::runtime_error("Cannot create scheduling progress log");
+    auto checkpoint=[&](const std::string& line){journal<<line<<"\n"<<std::flush;if(!journal)throw std::runtime_error("Cannot write scheduling progress log");};
+    std::cout<<"Progress log: "<<filename.str()<<"\n"<<std::flush;
+    const char* names[]={"event_normal","event_high","event_high_distinct_logical_cpus","event_high_hybrid_clock_poll",
+        "event_high_distinct_logical_cpus_hybrid","shared_device_clock_capture","shared_device_clock_render"};
+    std::ostringstream o;o<<"{\"microphone\":"<<q(mic.name)<<",\"headphones\":"<<q(hp.name)
+        <<",\"seconds_per_trial\":"<<seconds<<",\"worker_process_isolation\":true,\"experimental_clock_opt_in\":"
+        <<(experimental_clock?"true":"false")<<",\"journal\":"<<q(filename.str())<<",\"stages\":[";
+    bool first=true,exclusive_crash=false,clock_crash=false;
+    for(int stage=0;stage<7;stage++){
+        if(!first)o<<",";first=false;
+        std::string key="{\"stage\":"+q(names[stage]);
+        if((stage>=5&&!experimental_clock)||(stage<5&&exclusive_crash)||(stage==6&&clock_crash)){
+            auto reason=stage>=5&&!experimental_clock?"Experimental shared hardware clock disabled by default":"Prior worker failed; related stages skipped";
+            auto line=key+",\"status\":\"skipped\",\"reason\":"+q(reason)+"}";
+            o<<line;checkpoint(line);continue;
+        }
+        std::cout<<"  "<<names[stage]<<" ... "<<std::flush;
+        checkpoint(key+",\"status\":\"started\"}");
+        auto r=schedule_detail::child(mic,hp,seconds,stage);
+        auto line=key+",\"status\":"+q(r.ok?"completed":"worker_failed")+",\"result\":"+r.json+"}";
+        o<<line;checkpoint(line);
+        std::cout<<(r.ok?"completed":"worker failed; report preserved")<<"\n"<<std::flush;
+        if(!r.ok){if(stage<5)exclusive_crash=true;else clock_crash=true;}
+    }
+    o<<"],\"note\":\"Exclusive event scheduling first. Shared device-position probe is opt-in, isolated and last. No mapped KS buffer streaming, acoustic latency, or game load measurement.\"}";
+    return o.str();
+}
+}

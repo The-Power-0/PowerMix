@@ -9,6 +9,7 @@
 #include <initguid.h>
 #include <ks.h>
 #include <ksmedia.h>
+#include <ksproxy.h>
 #include <setupapi.h>
 #include <mmdeviceapi.h>
 #include <devicetopology.h>
@@ -44,7 +45,7 @@ std::wstring normalize(std::wstring s){
     for(auto& ch:s)ch=static_cast<wchar_t>(std::towlower(ch));
     return s;
 }
-struct Anchor{std::wstring path;ULONG pin;};
+struct Anchor{std::wstring path;ULONG pin;std::wstring adapter_id;};
 struct EndpointTopology{
     std::set<std::wstring> paths;
     std::vector<Anchor> anchors;
@@ -69,14 +70,14 @@ EndpointTopology topology_paths(const Endpoint& ep){
            SUCCEEDED(part->GetTopologyObject(connected.GetAddressOf()))){
             UINT id=0;
             if(SUCCEEDED(connected->GetDeviceId(&raw))&&raw){
-                auto path=normalize(raw);CoTaskMemFree(raw);
+                std::wstring adapter_id=raw;auto path=normalize(raw);CoTaskMemFree(raw);
                 result.paths.insert(path);
                 // The connector part's low 16 bits contain the KS pin factory ID
                 // (see Microsoft's SysVAD APO samples). Anchor only the connected part.
                 PartType type{};
                 if(SUCCEEDED(part->GetPartType(&type))&&type==Connector&&SUCCEEDED(part->GetLocalId(&id))){
-                    result.anchors.push_back({path,id&0xffffu});
-                    if(!connected_path.empty()&&connected_path!=path)result.anchors.push_back({connected_path,id&0xffffu});
+                    result.anchors.push_back({path,id&0xffffu,adapter_id});
+                    if(!connected_path.empty()&&connected_path!=path)result.anchors.push_back({connected_path,id&0xffffu,adapter_id});
                 }
             }
         }
@@ -233,19 +234,23 @@ std::vector<KSTOPOLOGY_CONNECTION> topology_connections(HANDLE h,DWORD& error){
     if(!result.empty())std::memcpy(result.data(),data.data()+sizeof(header),result.size()*sizeof(result[0]));
     return result;
 }
+bool parse_physical(const std::vector<BYTE>& data,ULONG bytes,std::wstring& path,ULONG& other){
+    constexpr size_t start=offsetof(KSPIN_PHYSICALCONNECTION,SymbolicLinkName);
+    if(bytes<start+sizeof(wchar_t)||bytes>data.size())return false;
+    ULONG size=0;std::memcpy(&size,data.data(),sizeof(size));
+    std::memcpy(&other,data.data()+sizeof(ULONG),sizeof(other));
+    if(size>bytes||size<start+sizeof(wchar_t)||(size-start)%sizeof(wchar_t))return false;
+    path.assign((size-start)/sizeof(wchar_t),L'\0');
+    std::memcpy(path.data(),data.data()+start,path.size()*sizeof(wchar_t));
+    auto end=path.find(L'\0');if(end==std::wstring::npos||end==0)return false;
+    path.resize(end);path=normalize(path);return true;
+}
 void physical_link(HANDLE h,size_t filter,ULONG pin,std::vector<PhysicalLink>& links){
     auto p=pin_prop(KSPROPERTY_PIN_PHYSICALCONNECTION,pin);
     std::vector<BYTE> data(65536);
     auto r=property(h,&p,sizeof(p),data.data(),DWORD(data.size()));
-    constexpr size_t start=offsetof(KSPIN_PHYSICALCONNECTION,SymbolicLinkName);
-    if(!r.ok||r.bytes<start+sizeof(wchar_t)||r.bytes>data.size())return;
-    ULONG size=0,other=0;std::memcpy(&size,data.data(),sizeof(size));
-    std::memcpy(&other,data.data()+sizeof(ULONG),sizeof(other));
-    if(size>r.bytes||size<start+sizeof(wchar_t)||(size-start)%sizeof(wchar_t))return;
-    std::wstring path((size-start)/sizeof(wchar_t),L'\0');
-    std::memcpy(path.data(),data.data()+start,path.size()*sizeof(wchar_t));
-    auto end=path.find(L'\0');if(end==std::wstring::npos||end==0)return;
-    path.resize(end);links.push_back({{filter,pin,true},normalize(path),other});
+    std::wstring path;ULONG other=0;
+    if(r.ok&&parse_physical(data,r.bytes,path,other))links.push_back({{filter,pin,true},path,other});
 }
 std::set<KsVertex> resolve_anchors(const EndpointTopology& ep,const std::vector<Filter>& fs,const std::vector<FilterGraph>& fg){
     std::set<KsVertex> out;
@@ -254,6 +259,74 @@ std::set<KsVertex> resolve_anchors(const EndpointTopology& ep,const std::vector<
         if(found.size()==1&&anchor.pin<fg[found[0]].pins)out.insert({found[0],anchor.pin,true});
     }
     return out;
+}
+// A topology DeviceId is an opaque MMDevice adapter identifier, not necessarily
+// a KS symbolic link. Reopen the exact adapter through MMDevice, then compare
+// driver-reported physical connection identities and pin counts. Never match
+// friendly names or invent an interface path.
+struct AdapterResolution{
+    std::set<KsVertex> anchors;
+    std::string diagnostic="[]";
+};
+AdapterResolution adapter_anchors(const EndpointTopology& ep,const std::vector<Filter>& fs,
+                                  const std::vector<FilterGraph>& fg,const std::vector<PhysicalLink>& physical){
+    AdapterResolution result;std::ostringstream o;o<<"[";bool first=true;
+    std::set<std::pair<std::wstring,ULONG>> seen;
+    for(const auto& a:ep.anchors){
+        if(!seen.insert({a.adapter_id,a.pin}).second)continue;
+        if(!first)o<<",";first=false;
+        o<<"{\"connector_pin\":"<<a.pin;
+        ComPtr<IMMDeviceEnumerator> en;ComPtr<IMMDevice> adapter;ComPtr<IKsControl> control;
+        auto hr=CoCreateInstance(__uuidof(MMDeviceEnumerator),nullptr,CLSCTX_ALL,IID_PPV_ARGS(en.GetAddressOf()));
+        if(SUCCEEDED(hr))hr=en->GetDevice(a.adapter_id.c_str(),adapter.GetAddressOf());
+        if(SUCCEEDED(hr))hr=adapter->Activate(IID_IKsControl,CLSCTX_ALL,nullptr,reinterpret_cast<void**>(control.GetAddressOf()));
+        o<<",\"activate_hresult\":"<<static_cast<uint32_t>(hr);
+        if(FAILED(hr)||!control){o<<"}";continue;}
+        auto count_prop=prop(KSPROPSETID_Pin,KSPROPERTY_PIN_CTYPES);
+        ULONG pins=0,returned=0;
+        hr=control->KsProperty(&count_prop,sizeof(count_prop),&pins,sizeof(pins),&returned);
+        o<<",\"pin_count_hresult\":"<<static_cast<uint32_t>(hr);
+        if(FAILED(hr)||returned<sizeof(pins)||!pins||pins>64||a.pin>=pins){o<<"}";continue;}
+        KSPIN_DATAFLOW anchor_flow{};auto fp=pin_prop(KSPROPERTY_PIN_DATAFLOW,a.pin);returned=0;
+        auto fr=control->KsProperty(&fp.Property,sizeof(fp),&anchor_flow,sizeof(anchor_flow),&returned);
+        bool flow_ok=SUCCEEDED(fr)&&returned>=sizeof(anchor_flow);
+        o<<",\"pin_count\":"<<pins<<",\"anchor_flow_verified\":"<<(flow_ok?"true":"false");
+        // Resolve exact target filter + target pin for all successfully read
+        // physical links. Every fingerprint element has to match the same source.
+        struct Link{ULONG source;size_t target;ULONG pin;};std::vector<Link> signature;
+        bool unresolved=false;unsigned queried_links=0;
+        for(ULONG pin=0;pin<pins;pin++){
+            auto pp=pin_prop(KSPROPERTY_PIN_PHYSICALCONNECTION,pin);std::vector<BYTE> data(65536);returned=0;
+            auto pr=control->KsProperty(&pp.Property,sizeof(pp),data.data(),ULONG(data.size()),&returned);
+            if(FAILED(pr))continue;
+            std::wstring path;ULONG other=0;
+            if(!parse_physical(data,returned,path,other)){unresolved=true;continue;}
+            ++queried_links;auto found=match_path(fs,path);
+            if(found.size()!=1){unresolved=true;continue;}
+            signature.push_back({pin,found.front(),other});
+        }
+        o<<",\"queried_physical_links\":"<<queried_links<<",\"unresolved_link\":"<<(unresolved?"true":"false")<<",\"matches\":[";
+        std::vector<size_t> found;
+        if(flow_ok&&!signature.empty()&&!unresolved)for(size_t i=0;i<fg.size();i++){
+            if(fg[i].pins!=pins||!fg[i].known[a.pin]||fg[i].flow[a.pin]!=anchor_flow)continue;
+            unsigned links=0;
+            for(const auto& p:physical)if(p.source.filter==i)++links;
+            if(links!=signature.size())continue;
+            bool all=true;
+            for(auto link:signature){
+                bool matched=false;
+                for(const auto& p:physical)if(p.source.filter==i&&p.source.index==link.source&&p.pin==link.pin&&fs[link.target].aliases.contains(p.path)){
+                    matched=true;break;
+                }
+                if(!matched){all=false;break;}
+            }
+            if(all)found.push_back(i);
+        }
+        for(size_t i=0;i<found.size();i++){if(i)o<<",";o<<found[i]+1;}
+        o<<"]}";
+        if(found.size()==1)result.anchors.insert({found.front(),a.pin,true});
+    }
+    o<<"]";result.diagnostic=o.str();return result;
 }
 struct PinRequest{
     KSPIN_CONNECT connect{};
@@ -388,9 +461,13 @@ std::string ks_inventory(const Endpoint& mic,const Endpoint& hp,bool allocate){
         o<<"}";
     }
     auto anchors_m=resolve_anchors(mp,fs,fg),anchors_r=resolve_anchors(rp,fs,fg);
+    AdapterResolution ar_m,ar_r;
+    if(anchors_m.empty()){ar_m=adapter_anchors(mp,fs,fg,physical);anchors_m=ar_m.anchors;}
+    if(anchors_r.empty()){ar_r=adapter_anchors(rp,fs,fg,physical);anchors_r=ar_r.anchors;}
     // Mic: follow the signal towards a host capture sink. Headphones:
     // traverse against the signal to a host render source.
-    o<<"],\"allocation_opt_in\":"<<(allocate?"true":"false")<<",\"endpoint_mapping\":[";
+    o<<"],\"adapter_resolution\":{\"capture\":"<<ar_m.diagnostic<<",\"render\":"<<ar_r.diagnostic
+      <<"},\"allocation_opt_in\":"<<(allocate?"true":"false")<<",\"endpoint_mapping\":[";
     first=true;
     for(bool capture:{true,false}){
         if(!first)o<<",";first=false;
@@ -422,7 +499,7 @@ std::string ks_inventory(const Endpoint& mic,const Endpoint& hp,bool allocate){
         }
         o<<"]}";
     }
-    o<<"],\"note\":"<<q("Directional KS topology and SetupAPI aliases. Stopped-pin allocation only; no audio streaming, mapped data access, register dereference, device settings or private identifiers exported. Internal nodes are conservatively collapsed; ambiguous routes are skipped.")<<"}";
+    o<<"],\"note\":"<<q("Directional KS topology, SetupAPI aliases and exact adapter physical-link resolution. Stopped-pin allocation only; no audio streaming, mapped data access, register dereference, device settings or private identifiers exported. Internal nodes are conservatively collapsed; ambiguous routes are skipped.")<<"}";
     return o.str();
 }
 }

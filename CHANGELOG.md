@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.5 — Scheduling recovery
+
+- Run event-driven scheduling first in isolated child jobs; disable crashing shared device clock survey by default.
+- Preserve stage progress and native exit codes even when a worker exits unexpectedly; automated child-process isolation test.
+- Reopen opaque MMDevice adapter IDs via IKsControl and compare exact physical-link identities to KS graph; ambiguous matches still fail closed.
+
 ## 0.1.4 — Native Audio Lab
 
 - Resolve selected endpoints through SetupAPI interface aliases, connector pin IDs, KS topology and physical connection traversal; reject ambiguous or unavailable pins.

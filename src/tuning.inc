@@ -9,7 +9,8 @@ struct ProgressClock {
     unsigned unchanged=0;
     std::vector<double> position_steps_ms,change_intervals_ms;
     UINT64 last_change_qpc=0;
-    explicit ProgressClock(Stream* s) {
+    explicit ProgressClock(Stream* s,int seconds=0) {
+        if(s&&seconds>0){position_steps_ms.reserve(size_t(seconds)*2000);change_intervals_ms.reserve(size_t(seconds)*2000);}
         if(s&&SUCCEEDED(s->client->GetService(IID_PPV_ARGS(clock.GetAddressOf())))){
             if(FAILED(clock->GetFrequency(&frequency))||!frequency)clock.Reset();
         }
@@ -22,7 +23,7 @@ struct ProgressClock {
         if(!samples){first_position=pos;first_qpc=t;last_change_qpc=t;}
         else if(pos==last_position)++unchanged;
         else if(pos>last_position&&t>=last_change_qpc){
-            if(position_steps_ms.size()<120000){
+            if(position_steps_ms.size()<position_steps_ms.capacity()){
                 position_steps_ms.push_back(double(pos-last_position)*1000.0/double(frequency));
                 change_intervals_ms.push_back(double(t-last_change_qpc)/10000.0);
             }
@@ -74,7 +75,7 @@ struct ScheduleConfig { bool high=false,hybrid=false,detailed_clock=false; };
 TuneResult tune_run(Stream* mic,Stream* out,int seconds,int workers,ScheduleConfig schedule={}){
 
     EventStats a(seconds),b(seconds);
-    ProgressClock ac(mic),bc(out);
+    ProgressClock ac(mic,schedule.detailed_clock?seconds:0),bc(out,schedule.detailed_clock?seconds:0);
     HANDLE handles[2]{};Stream* streams[2]{};DWORD count=0;
     if(out){handles[count]=out->event.h;streams[count++]=out;}
     if(mic){handles[count]=mic->event.h;streams[count++]=mic;}

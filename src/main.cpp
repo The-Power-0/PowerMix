@@ -1,6 +1,7 @@
 #include "audio.hpp"
 #include "advanced.hpp"
 #include "lowlevel.hpp"
+#include "schedule_supervisor.hpp"
 #include "network.hpp"
 #include "core.hpp"
 #include <windows.h>
@@ -21,12 +22,12 @@ void banner(){
     HANDLE h=GetStdHandle(STD_OUTPUT_HANDLE);CONSOLE_SCREEN_BUFFER_INFO c{};
     bool console=GetConsoleScreenBufferInfo(h,&c)!=0;
     if(console)SetConsoleTextAttribute(h,FOREGROUND_RED|FOREGROUND_INTENSITY);
-    std::cout<<"POWERMIX  |  NATIVE AUDIO LAB  v0.1.4\n";
+    std::cout<<"POWERMIX  |  NATIVE AUDIO LAB  v0.1.5\n";
     if(console)SetConsoleTextAttribute(h,c.wAttributes);
     std::cout<<"Measure first. Optimize second.\n\n";
 }
 void help(){
-    std::cout<<"PowerMix 0.1.4 - native Windows audio and LAN diagnostics\n"
+    std::cout<<"PowerMix 0.1.5 - native Windows audio and LAN diagnostics\n"
              <<"  PowerMix.exe                 Interactive diagnostic menu\n"
              <<"  PowerMix.exe --scan          Query all active audio endpoints (no streams)\n"
              <<"  PowerMix.exe --probe INDEX [SECONDS]  Run explicit four-mode audio benchmark\n"
@@ -37,7 +38,7 @@ void help(){
              <<"  PowerMix.exe --tune MIC HEADPHONES [SWEEP_SECONDS] [VERIFY_SECONDS] [WORKERS]  Fine period search\n"
              <<"  PowerMix.exe --lowlevel MIC HEADPHONES [SWEEP_SECONDS] [VERIFY_SECONDS]  Timer-driven lab\n"
              <<"  PowerMix.exe --ks-scan MIC HEADPHONES [--allocate]  KS topology + WaveRT allocation\n"
-             <<"  PowerMix.exe --schedule MIC HEADPHONES [SECONDS]  Scheduling and driver clock lab\n"
+             <<"  PowerMix.exe --schedule MIC HEADPHONES [SECONDS] [--experimental-clock]  Isolated scheduling lab\n"
              <<"  Interactive option 8: exclusive tuning, no virtual cable\n"
              <<"  Interactive option 7: opt-in VB-Cable game bridge (audible)\n"
              <<"  PowerMix.exe --self-test      Portable logic smoke test\n"
@@ -85,7 +86,7 @@ void report(const std::string& kind,const std::string& data) {
     auto sub=std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count()%1000;
     std::ostringstream name;name<<"PowerMix-report-"<<kind<<"-"<<std::put_time(&utc,"%Y%m%dT%H%M%S")<<"-"<<sub<<"Z.json";
     std::ostringstream date;date<<std::put_time(&utc,"%Y-%m-%dT%H:%M:%SZ");
-    auto json=pretty("{\"version\":\"0.1.4\",\"kind\":"+pm::q(kind)+",\"utc\":"+pm::q(date.str())+",\"result\":"+data+"}");
+    auto json=pretty("{\"version\":\"0.1.5\",\"kind\":"+pm::q(kind)+",\"utc\":"+pm::q(date.str())+",\"result\":"+data+"}");
     std::cout<<json<<"\n";
     std::ofstream out(name.str(),std::ios::binary);
     if(!out)throw std::runtime_error("Unable to write report in current folder");
@@ -183,9 +184,9 @@ void menu() {
                             verify.empty()?30:bounded(verify,5,120)));
                 }else if(choice==L"11"){
                     auto seconds=ask(L"Seconds per scheduling profile [20]: ");
-                    std::cout<<"Five paired profiles, silent playback and discarded capture. Close other audio apps before starting.\n";
+                    std::cout<<"Five isolated paired profiles, silent playback and discarded capture. Shared hardware-clock probe is disabled by default. Close other audio apps before starting.\n";
                     if(ask(L"Type YES to begin: ")==L"YES")
-                        report("schedule",pm::scheduling_audio(mic,hp,seconds.empty()?20:bounded(seconds,5,120)));
+                        report("schedule",pm::scheduling_supervised(mic,hp,seconds.empty()?20:bounded(seconds,5,120),false));
                 }else{
                     std::cout<<"Read-only KS topology, interface alias and pin enumeration. Optional stopped-pin allocation requires an unique directional endpoint-to-host-pin mapping.\n"
                              <<"Allocation can temporarily reserve the audio device. No stream is started, no mapped data is accessed.\n";
@@ -207,6 +208,13 @@ int wmain(int argc,wchar_t** argv) {
         if(cmd==L"--self-test"&&argc==2) {
             if(pm::ms(48,48000)!=1.0||pm::percentile({3,1,2},.5)!=2||pm::q("\n")!="\"\\n\"")return 1;
             std::cout<<"Smoke test passed.\n";return 0;
+        }
+        if(cmd==L"--self-test-supervisor"&&argc==2){
+            pm::Endpoint mock{};
+            auto bad=pm::schedule_detail::child(mock,mock,5,7);
+            auto good=pm::schedule_detail::child(mock,mock,5,8);
+            if(bad.ok||bad.json.find("0xE0000123")==std::string::npos||!good.ok||good.json!="{\"test\":true}")return 1;
+            std::cout<<"Worker isolation test passed.\n";return 0;
         }
         if(cmd==L"--scan"&&argc==2){COM com;auto eps=pm::endpoints();list_audio(eps);report("scan",pm::scan_audio(eps));}
         else if(cmd==L"--probe"&&(argc==3||argc==4)){
@@ -233,11 +241,28 @@ int wmain(int argc,wchar_t** argv) {
             report("lowlevel",pm::lowlevel_audio(eps[size_t(m-1)],eps[size_t(r-1)],
                 argc>=5?bounded(argv[4],2,15):5,argc>=6?bounded(argv[5],5,120):30));
         }
-        else if(cmd==L"--schedule"&&(argc==4||argc==5)){
+        else if(cmd==L"--schedule-stage"&&argc==7){
+            SetErrorMode(SEM_FAILCRITICALERRORS|SEM_NOGPFAULTERRORBOX|SEM_NOOPENFILEERRORBOX);
+            // Synthetic worker exit/success: CI validates isolation without hardware.
+            if(std::wstring(argv[5])==L"7")ExitProcess(0xE0000123u);
+            if(std::wstring(argv[5])==L"8"){
+                std::ofstream result(std::filesystem::path(argv[6]),std::ios::binary|std::ios::trunc);
+                result<<"{\"test\":true}";result.close();return result?0:1;
+            }
+            COM com;auto eps=pm::endpoints();
+            const pm::Endpoint* mic=nullptr;const pm::Endpoint* hp=nullptr;
+            for(const auto& ep:eps){if(ep.id==argv[2]&&ep.capture)mic=&ep;if(ep.id==argv[3]&&!ep.capture)hp=&ep;}
+            if(!mic||!hp)throw std::runtime_error("Selected endpoint no longer active");
+            auto json=pm::scheduling_stage(*mic,*hp,bounded(argv[4],5,120),bounded(argv[5],0,6));
+            std::ofstream result(std::filesystem::path(argv[6]),std::ios::binary|std::ios::trunc);
+            if(!result)throw std::runtime_error("Worker output unavailable");
+            result<<json;result.close();if(!result)throw std::runtime_error("Worker report write failed");
+        }
+        else if(cmd==L"--schedule"&&(argc==4||argc==5||(argc==6&&std::wstring(argv[5])==L"--experimental-clock"))){
             COM com;auto eps=pm::endpoints();list_audio(eps);
             if(eps.empty())throw std::runtime_error("No endpoints");
             int m=bounded(argv[2],1,int(eps.size())),r=bounded(argv[3],1,int(eps.size()));
-            report("schedule",pm::scheduling_audio(eps[size_t(m-1)],eps[size_t(r-1)],argc==5?bounded(argv[4],5,120):20));
+            report("schedule",pm::scheduling_supervised(eps[size_t(m-1)],eps[size_t(r-1)],argc>=5?bounded(argv[4],5,120):20,argc==6));
         }
         else if(cmd==L"--ks-scan"&&(argc==4||(argc==5&&std::wstring(argv[4])==L"--allocate"))){
             COM com;auto eps=pm::endpoints();list_audio(eps);

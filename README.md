@@ -2,7 +2,15 @@
 
 **Native Windows audio control and ultra-low-latency LAN voice — without additional hardware.**
 
-## v0.1.4 — Native Audio Lab (recommended)
+## v0.1.5 — Scheduling recovery and KS adapter mapping
+
+On the Lenovo, option 11 in v0.1.4 closed the program during the shared-mode device clock survey. The precise native exception is unknown. **Option 11 now skips that probe by default** and runs the five event-driven scheduling profiles first, each in an isolated child process. The parent records worker errors, Windows process exit codes and timeout failures, keeps a flushed JSONL progress journal in the current folder, and produces an aggregate PowerMix-report-schedule JSON report. A failed worker skips subsequent related profiles. Closing the parent kills its child job. An optional CLI-only `--schedule MIC_INDEX HEADPHONE_INDEX SECONDS --experimental-clock` runs the shared hardware clock probes last in separate processes; do not use this for the routine Lenovo retest.
+
+The v0.1.4 KS report showed functioning physical-link/graph inventory but no selected endpoint-to-filter anchors. Adapter topology IDs are opaque MMDevice identifiers, not necessarily KS paths. Option 10 now attempts to reopen the actual adapter via IMMDeviceEnumerator and query its physical links using IKsControl. A unique match of physical target filter/pin identity, source pin, pin count and selected pin direction is required; if still uncertain, allocations are skipped. Raw device IDs and paths are not exported. The probe remains stopped-pin-only.
+
+**Retest:** close other audio apps, choose option 11, select the physical Realtek microphone and headphones, use 20 seconds and YES. Then choose option 10 with ALLOCATE using the same endpoints. Share PowerMix-report-schedule JSON and PowerMix-report-ks JSON; if scheduling is interrupted, also share PowerMix-schedule-progress JSONL. No new driver or physical hardware.
+
+## v0.1.4 — Native Audio Lab (historical)
 
 The Lenovo 0.1.3 test confirmed 3 ms event-driven microphone capture, 5 ms isolated event-driven PCM playback, and functional 6 ms timer-driven playback queueing in duplex. No strict duplex candidate passed. Direct KS allocation was skipped because the endpoint topology path did not exactly match an enumerated filter. This update resolves those paths using documented Windows interface aliases and directional topology/physical connections.
 
@@ -167,6 +175,7 @@ The portable core tests also compile on Linux (the application requires Windows)
 | 0.1.0 | Latency Lab, device discovery, shared-mode tests, LAN diagnostics |
 | 0.1.1 | Advanced exclusive and paired tests, experimental VB-Cable bridge |
 | 0.1.2 | Fine exclusive-period tuning, clock progression and synthetic CPU verification |
+| 0.1.5 | Isolated scheduling worker recovery, incremental journal and adapter physical-link resolution |
 | 0.1.4 | Directional KS topology mapping, sub-ms WaveRT allocation, device clock and scheduling lab |
 | 0.1.3 | Timer-driven exclusive partial writes, KS/WaveRT stopped-pin capability probes |
 | 0.2.0 | Direct peer-to-peer PCM voice, secure transport, shared playback |
