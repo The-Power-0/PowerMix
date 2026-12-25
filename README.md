@@ -2,7 +2,19 @@
 
 **Native Windows audio control and ultra-low-latency LAN voice — without additional hardware.**
 
-## v0.3.0 — First-party virtual audio driver foundation (experimental)
+## Experimental Virtual Cables route (branch prototype)
+
+Option 15 can use separately installed Virtual Cables and USBIP-Win2 in place of the experimental PowerMix driver. PowerMix does not install, bundle, or manage these dependencies.
+
+- Use the original unique endpoint names: send game audio to `Speakers (Virtual Cable 01)` and select `Microphone (Virtual Cable 02)` as the application's microphone. PowerMix routes game loopback to physical headphones and the physical mic to `Speakers (Virtual Cable 02)`.
+
+- This bounded local test is not the combined LAN mixamp. Game loopback is shared; physical devices and mic feed use exclusive streams. Configure application devices separately. Renamed or duplicate endpoints are not auto-selected.
+
+- Basic Windows Sound loopback and isolation were observed for pairs 01 and 02, but PowerMix/CS2 end-to-end behavior, stability, drift, and latency remain unvalidated. The upstream free version reports a memory error and clock drift.
+
+- The exact packaged driver signing and redistribution remain unverified. The inspected USBIP installer had a valid signature; the inspected Virtual Cables installer had no visible signature. Check upstream licenses before redistribution.
+
+  ## v0.3.0 — First-party virtual audio driver foundation (experimental)
 
 - Reproducible PowerMix WaveRT driver source based on pinned Microsoft SysVAD (MS-PL), with distinct PowerMix Game, PowerMix Microphone, and internal PowerMix Mic Feed interfaces. Bounded 48 kHz PCM routes, no sample tone generator, no PCM files.
 - New **Option 15** isolated local audio routing test: game loopback → exclusive physical headphones; exclusive physical microphone → internal feeder → virtual microphone. No game-to-microphone path, no LAN in this test.
