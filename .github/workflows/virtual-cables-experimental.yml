@@ -32,7 +32,6 @@ jobs:
       - name: Include upstream notices
         run: |
             Copy-Item virtual-cables/LICENSE.txt bundle/
-            Copy-Item -Recurse virtual-cables/LICENSES bundle/
       - uses: actions/upload-artifact@v4
         with:
           name: virtual-cables-companion-experimental
