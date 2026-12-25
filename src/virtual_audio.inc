@@ -5,7 +5,7 @@ namespace pm {
 namespace {
 bool pm_endpoint(const Endpoint& ep){return ep.name.find("PowerMix")!=std::string::npos || ep.name.find("Virtual Cable")!=std::string::npos;}
 std::unique_ptr<Stream> open_pm_game_loopback(const Endpoint& ep){
-    auto s=std::make_unique<Stream>();s->client=client_for(ep,false,AudioCategory_GameMedia);
+    auto s=std::make_unique<Stream>();s->client=client_for(ep,false,AudioCategory_Other);
     s->shared_format=mix_format(s->client.Get());auto* w=s->fmt();
     if(!bridge_format(w)||w->nSamplesPerSec!=48000)throw std::runtime_error("PowerMix Game must use 48 kHz stereo");
     check(s->client->GetDevicePeriod(&s->default_device,&s->min_device),"Game GetDevicePeriod");
