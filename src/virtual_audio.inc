@@ -54,7 +54,8 @@ void pm_local_render(Stream& s,BridgeQueue& queue,uint64_t& rendered,float gain,
 }
 std::string virtual_audio_test(const Endpoint& mic,const Endpoint& headphones,const Endpoint& game,const Endpoint& feed,const Endpoint& virtual_mic,int seconds,unsigned gain){
     if(!mic.capture||headphones.capture||game.capture||feed.capture||!virtual_mic.capture||pm_endpoint(mic)||pm_endpoint(headphones)||
-        !pm_endpoint(game)||!pm_endpoint(feed)||!pm_endpoint(virtual_mic)||game.id==feed.id||
+        game.name.find("PowerMix Game")==std::string::npos||feed.name.find("PowerMix Mic Feed")==std::string::npos||
+        virtual_mic.name.find("PowerMix Microphone")==std::string::npos||game.id==feed.id||
         mic.id==virtual_mic.id||headphones.id==game.id||headphones.id==feed.id||seconds<10||seconds>600||gain>100)
         throw std::runtime_error("Select two physical and three distinct PowerMix endpoints");
     auto mc=survey(mic),hc=survey(headphones);

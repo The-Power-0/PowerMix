@@ -14,6 +14,11 @@ struct PmRoute {
         }
         KeReleaseSpinLock(&lock,irql);
     }
+    void silence(ULONG bytes){
+        KIRQL irql;KeAcquireSpinLock(&lock,&irql);
+        for(ULONG i=0;i+4<=bytes;i+=4)fifo.push({});
+        KeReleaseSpinLock(&lock,irql);
+    }
     void pull(BYTE* p,ULONG bytes,bool mono){
         KIRQL irql;KeAcquireSpinLock(&lock,&irql);
         const ULONG align=mono?2:4;

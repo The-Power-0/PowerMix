@@ -57,7 +57,7 @@ def pairs(s):
 edit('TabletAudioSample/minipairs.h',pairs)
 def adapter(s):
     s=once(s,'    DPF(D_TERSE, ("[DriverEntry]"));','    extern void PowerMixInitializeRoutes();\n    PowerMixInitializeRoutes();\n    DPF(D_TERSE, ("[DriverEntry]"));')
-    s=once(s,'    DPF(D_VERBOSE, ("DoNotCreateDataFiles: %u", g_DoNotCreateDataFiles));','    g_DoNotCreateDataFiles = 1; // PowerMix never records\n    DPF(D_VERBOSE, ("DoNotCreateDataFiles: %u", g_DoNotCreateDataFiles));')
+    s=once(s,'    DPF(D_VERBOSE, ("DoNotCreateDataFiles: %u", g_DoNotCreateDataFiles));','    g_DoNotCreateDataFiles = 1; // PowerMix never records\n    g_DisableBthScoBypass = 1; // Do not claim real Bluetooth hardware\n    g_DisableUsbSideband = 1; // Do not claim real USB hardware\n    DPF(D_VERBOSE, ("DoNotCreateDataFiles: %u", g_DoNotCreateDataFiles));')
     return s
 edit('adapter.cpp',adapter)
 def stream(s):
@@ -110,18 +110,30 @@ def stream(s):
     if (m_pMiniport->m_MixDrmRights.CopyProtect || m_pMiniport->m_MixDrmRights.DigitalOutputDisable) {
         route.reset();return;
     }
-    ULONG offset = static_cast<ULONG>(m_ullLinearPosition % m_ulDmaBufferSize);
+    ULONGLONG linear=m_ullLinearPosition;
+    ULONG offset = static_cast<ULONG>(linear % m_ulDmaBufferSize);
     // Limit work after a stall and retain only newest frames.
     ULONG cap = min(m_ulDmaBufferSize,3840u);
     if (ByteDisplacement > cap) {
-        offset=static_cast<ULONG>((m_ullLinearPosition+ByteDisplacement-cap)%m_ulDmaBufferSize);
+        linear+=ByteDisplacement-cap;offset=static_cast<ULONG>(linear%m_ulDmaBufferSize);
         ByteDisplacement=cap;route.reset();
     }
     if ((offset%4)||(ByteDisplacement%4)||(m_ulDmaBufferSize%4)) {route.reset();return;}
+    // Never replay an uncommitted or overwritten cyclic DMA packet. The
+    // 0.3.0 driver requires event-driven packet notifications for routing.
+    if (!m_ulNotificationsPerBuffer || m_ulDmaBufferSize%m_ulNotificationsPerBuffer) {
+        route.reset();return;
+    }
+    const ULONG packetSize=m_ulDmaBufferSize/m_ulNotificationsPerBuffer;
+    if (!packetSize || packetSize%4) {route.reset();return;}
     while (ByteDisplacement) {
-        ULONG n=min(ByteDisplacement,m_ulDmaBufferSize-offset);
-        route.push(m_pDmaBuffer+offset,n);
-        offset=(offset+n)%m_ulDmaBufferSize;ByteDisplacement-=n;
+        const ULONG packet=static_cast<ULONG>(linear/packetSize);
+        ULONG n=min(ByteDisplacement,packetSize-offset%packetSize);
+        const ULONG latest=m_ulLastOsWritePacket;
+        if (latest!=ULONG_MAX && ULONG(latest-packet)<m_ulNotificationsPerBuffer)
+            route.push(m_pDmaBuffer+offset,n);
+        else route.silence(n);
+        linear+=n;offset=(offset+n)%m_ulDmaBufferSize;ByteDisplacement-=n;
     }''')]:
         pat=rf'(VOID CMiniportWaveRTStream::{method}\b.*?\n\{{).*?\n\}}'
         s=re_once(s,pat,lambda m:m.group(1)+'\n'+body+'\n}')
@@ -133,13 +145,17 @@ def stream(s):
         s=once(s,'        case KSSTATE_'+state+':','''        case KSSTATE_'''+state+''':
             if (m_pMiniport->m_DeviceType == eSpeakerHpDevice || m_pMiniport->m_DeviceType == eMicInDevice) pmMic.reset();
             else if (m_pMiniport->m_DeviceType == eSpeakerDevice) pmGame.reset();''')
+    s=once(s,'    m_KsState = State_;','''    m_KsState = State_;
+    if (State_ == KSSTATE_STOP || State_ == KSSTATE_PAUSE) {
+        if (m_pMiniport->m_DeviceType == eSpeakerHpDevice || m_pMiniport->m_DeviceType == eMicInDevice) pmMic.reset();
+        else if (m_pMiniport->m_DeviceType == eSpeakerDevice) pmGame.reset();
+    }''')
     return s
 edit('EndpointsCommon/minwavertstream.cpp',stream)
 for f in ('route_fifo.hpp','route_kernel.hpp'):
     shutil.copyfile(HERE/f,BASE/'EndpointsCommon'/f)
-# Turn off sample Bluetooth/USB endpoint bypass in both projects. Build no APO.
-for project in ['TabletAudioSample/TabletAudioSample.vcxproj','EndpointsCommon/EndpointsCommon.vcxproj']:
-    edit(project,lambda s:s.replace(';SYSVAD_BTH_BYPASS','').replace(';SYSVAD_USB_SIDEBAND','').replace('<TargetName>TabletAudioSample</TargetName>','<TargetName>PowerMixAudio</TargetName>'))
+# Keep compiled sideband helpers for sample compatibility; disable them at runtime. Build no APO.
+edit('TabletAudioSample/TabletAudioSample.vcxproj',lambda s:s.replace('<TargetName>TabletAudioSample</TargetName>','<TargetName>PowerMixAudio</TargetName>'))
 # Delete unused INF files in the isolated checkout, generate only our package.
 for inx in (BASE/'TabletAudioSample').glob('*.inx'): inx.unlink()
 shutil.copyfile(HERE/'PowerMixAudio.inx',BASE/'TabletAudioSample'/'PowerMixAudio.inx')
