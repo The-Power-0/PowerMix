@@ -3,6 +3,7 @@
 #include "lowlevel.hpp"
 #include "schedule_supervisor.hpp"
 #include "network.hpp"
+#include "voice.hpp"
 #include "core.hpp"
 #include <windows.h>
 #include <objbase.h>
@@ -22,13 +23,14 @@ void banner(){
     HANDLE h=GetStdHandle(STD_OUTPUT_HANDLE);CONSOLE_SCREEN_BUFFER_INFO c{};
     bool console=GetConsoleScreenBufferInfo(h,&c)!=0;
     if(console)SetConsoleTextAttribute(h,FOREGROUND_RED|FOREGROUND_INTENSITY);
-    std::cout<<"POWERMIX  |  NATIVE AUDIO LAB  v0.1.13\n";
+    std::cout<<"POWERMIX  |  LAN VOICE + AUDIO LAB  v0.2.0\n";
     if(console)SetConsoleTextAttribute(h,c.wAttributes);
     std::cout<<"Measure first. Optimize second.\n\n";
 }
 void help(){
-    std::cout<<"PowerMix 0.1.13 - native Windows audio and LAN diagnostics\n"
+    std::cout<<"PowerMix 0.2.0 - native Windows LAN voice and audio diagnostics\n"
              <<"  PowerMix.exe                 Interactive diagnostic menu\n"
+             <<"  PowerMix.exe --voice MIC HEADPHONES LOCAL_IPV4 PEER_IPV4 [SECONDS] [--stable] --talk  LAN voice\n"
              <<"  PowerMix.exe --scan          Query all active audio endpoints (no streams)\n"
              <<"  PowerMix.exe --probe INDEX [SECONDS]  Run explicit four-mode audio benchmark\n"
              <<"  PowerMix.exe --listen LOCAL_IPV4 [SECONDS]  Temporary LAN UDP echo listener\n"
@@ -46,7 +48,7 @@ void help(){
              <<"  PowerMix.exe --self-test      Portable logic smoke test\n"
              <<"  PowerMix.exe --help           Show commands\n"
              <<"Probe length: 1-120 seconds per mode (default 5); listener: 10-600 seconds (default 120).\n"
-             <<"Reports are local; no voice, recordings or telemetry are uploaded.\n";
+             <<"Reports are local. Voice mode sends live PCM only to the selected LAN peer; diagnostics send no voice.\n";
 }
 int bounded(const std::wstring& str,int minimum,int maximum) {
     size_t used=0;long n=std::stol(str,&used);
@@ -88,7 +90,7 @@ void report(const std::string& kind,const std::string& data) {
     auto sub=std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count()%1000;
     std::ostringstream name;name<<"PowerMix-report-"<<kind<<"-"<<std::put_time(&utc,"%Y%m%dT%H%M%S")<<"-"<<sub<<"Z.json";
     std::ostringstream date;date<<std::put_time(&utc,"%Y-%m-%dT%H:%M:%SZ");
-    auto json=pretty("{\"version\":\"0.1.13\",\"kind\":"+pm::q(kind)+",\"utc\":"+pm::q(date.str())+",\"result\":"+data+"}");
+    auto json=pretty("{\"version\":\"0.2.0\",\"kind\":"+pm::q(kind)+",\"utc\":"+pm::q(date.str())+",\"result\":"+data+"}");
     std::cout<<json<<"\n";
     std::ofstream out(name.str(),std::ios::binary);
     if(!out)throw std::runtime_error("Unable to write report in current folder");
@@ -128,7 +130,7 @@ void advanced(const pm::Endpoint& mic,const pm::Endpoint& headphones,int seconds
 void menu() {
     for(;;) {
         std::cout<<"\n1  Scan audio devices\n2  Test a selected audio device\n3  Listen for LAN benchmark\n"
-                 <<"4  Send LAN benchmark\n5  Analyze stereo acoustic recording\n6  Advanced mic + headphones (exclusive and shared)\n7  Experimental VB-Cable game bridge + mic (optional)\n8  Exclusive latency tuning\n9  Low-level timer audio lab\n10 Kernel Streaming topology + WaveRT probe (recommended)\n11 Scheduling and driver clock lab\n12 Final audio validation lab (experimental)\n13 Local acoustic chirp calibration (optional, audible)\n0  Exit\n";
+                 <<"4  Send LAN benchmark\n5  Analyze stereo acoustic recording\n6  Advanced mic + headphones (exclusive and shared)\n7  Experimental VB-Cable game bridge + mic (optional)\n8  Exclusive latency tuning\n9  Low-level timer audio lab\n10 Kernel Streaming topology + WaveRT probe (recommended)\n11 Scheduling and driver clock lab\n12 Final audio validation lab (experimental)\n13 Local acoustic chirp calibration (optional, audible)\n14 LIVE LAN VOICE (experimental)\n0  Exit\n";
         try {
             auto choice=ask(L"Select: ");
             if(choice==L"0")return;
@@ -172,6 +174,29 @@ void menu() {
                 if(ask(L"Type YES to start tuning: ")==L"YES")
                     report("tuning",pm::tune_audio(mic,hp,sweep.empty()?3:bounded(sweep,2,10),
                         verify.empty()?30:bounded(verify,5,120),workers.empty()?1:bounded(workers,0,4)));
+            }
+            else if(choice==L"14"){
+                auto eps=pm::endpoints();list_audio(eps);if(eps.empty())continue;
+                const auto& mic=select_endpoint(eps,L"Physical headset microphone number: ",true);
+                const auto& hp=select_endpoint(eps,L"Physical headphones number: ",false);
+                pm::VoiceConfig cfg;
+                cfg.local=ascii(ask(L"Your Ethernet IPv4 (ipconfig): "));
+                cfg.peer=ascii(ask(L"Other PC Ethernet IPv4 (Enter to discover): "));
+                if(cfg.peer.empty()){
+                    const auto peers=pm::discover_voice_peers(cfg.local);
+                    if(peers.empty())std::cout<<"No peers discovered. Enter the other PC's IPv4 manually.\n";
+                    else for(size_t i=0;i<peers.size();i++)std::cout<<"  "<<i+1<<". "<<peers[i]<<"\n";
+                    auto choice=ask(L"Peer number or IPv4 (Enter cancels): ");
+                    if(choice.empty())continue;
+                    if(choice.find(L'.')==std::wstring::npos)cfg.peer=peers.at(size_t(bounded(choice,1,int(peers.size()))-1));
+                    else cfg.peer=ascii(choice);
+                }
+                auto profile=ask(L"Profile: 1 low latency (default), 2 stable: ");
+                cfg.stable=!profile.empty()&&bounded(profile,1,2)==2;
+                auto sec=ask(L"Session seconds [120; max 3600]: ");cfg.seconds=sec.empty()?120:bounded(sec,10,3600);
+                auto gain=ask(L"Remote voice volume percent [40]: ");cfg.gain=gain.empty()?40:unsigned(bounded(gain,0,100));
+                std::cout<<"Trusted private LAN only: unencrypted microphone PCM to "<<cfg.peer<<". No recordings. Close CS2/Mumble; exclusive playback reserves headphones. Lower headphone volume.\n";
+                if(ask(L"Type TALK to begin live voice: ")==L"TALK")report("voice",pm::voice_session(mic,hp,cfg));
             }
             else if(choice==L"13"){
                 auto eps=pm::endpoints();list_audio(eps);if(eps.empty())continue;
@@ -225,6 +250,7 @@ int wmain(int argc,wchar_t** argv) {
             if(pm::ms(48,48000)!=1.0||pm::percentile({3,1,2},.5)!=2||pm::q("\n")!="\"\\n\"")return 1;
             std::cout<<"Smoke test passed.\n";return 0;
         }
+        if(cmd==L"--self-test-voice"&&argc==2){if(!pm::voice_udp_selftest())return 1;std::cout<<"Voice UDP loopback test passed.\n";return 0;}
         if(cmd==L"--self-test-supervisor"&&argc==2){
             pm::Endpoint mock{};
             auto bad=pm::schedule_detail::child(mock,mock,5,7);
@@ -235,6 +261,19 @@ int wmain(int argc,wchar_t** argv) {
         if(cmd==L"--scan"&&argc==2){COM com;auto eps=pm::endpoints();list_audio(eps);report("scan",pm::scan_audio(eps));}
         else if(cmd==L"--probe"&&(argc==3||argc==4)){
             COM com;auto eps=pm::endpoints();probe(eps,bounded(argv[2],1,10000),argc==4?bounded(argv[3],1,120):5);
+        }
+        else if(cmd==L"--voice"&&argc>=7&&argc<=9&&std::wstring(argv[argc-1])==L"--talk"){
+            COM com;auto eps=pm::endpoints();list_audio(eps);
+            auto m=bounded(argv[2],1,int(eps.size())),r=bounded(argv[3],1,int(eps.size()));
+            pm::VoiceConfig cfg;cfg.local=ascii(argv[4]);cfg.peer=ascii(argv[5]);
+            bool duration=false;
+            for(int i=6;i<argc-1;i++){
+                if(std::wstring(argv[i])==L"--stable")cfg.stable=true;
+                else if(!duration){cfg.seconds=bounded(argv[i],10,3600);duration=true;}
+                else throw std::runtime_error("Unexpected voice argument");
+            }
+            std::cout<<"Live unencrypted microphone PCM to selected trusted LAN peer. No recording.\n";
+            report("voice",pm::voice_session(eps[size_t(m-1)],eps[size_t(r-1)],cfg));
         }
         else if(cmd==L"--advanced"&&(argc==4||argc==5)){
             COM com;auto eps=pm::endpoints();list_audio(eps);

@@ -5,6 +5,7 @@
 #include "ks_graph.hpp"
 #include "wavert_math.hpp"
 #include "calibration_math.hpp"
+#include "voice_math.hpp"
 #include <iostream>
 #include <random>
 int main() {
@@ -192,6 +193,26 @@ int main() {
         require(pm::next_render_packet(1,1,next)&&next==2,"advance only one packet");
         require(!pm::next_render_packet(2,1,next),"reject missed playback deadline");
         require(pm::next_render_packet(UINT32_MAX,UINT32_MAX,next)&&next==0,"render sequence wrap");
+        pm::VoiceBlock voice;voice.seq=UINT32_MAX;voice.pcm[0]=-32768;voice.pcm[1]=32767;
+        auto wire=pm::voice_encode(pm::VoiceKind::audio,123,456,voice);pm::VoiceMessage message;
+        require(wire.size==316&&pm::voice_decode(wire.bytes.data(),wire.size,message)&&message.session==123&&message.echo==456&&message.block.seq==voice.seq&&message.block.pcm==voice.pcm,"voice PCM wire roundtrip");
+        require(!pm::voice_decode(wire.bytes.data(),wire.size-1,message),"voice rejects truncated packet");
+        wire.bytes[4]=99;require(!pm::voice_decode(wire.bytes.data(),wire.size,message),"voice rejects unknown protocol");
+        require(pm::voice_seq_delta(0,UINT32_MAX)==1&&pm::voice_seq_delta(UINT32_MAX,0)==-1,"sequence wrap");
+        pm::VoiceSpsc<pm::VoiceBlock,3> fifo;
+        require(fifo.push(voice)&&fifo.push(voice)&&!fifo.push(voice),"SPSC capacity");
+        pm::VoiceBlock popped;require(fifo.pop(popped)&&popped.pcm==voice.pcm&&fifo.pop(popped)&&!fifo.pop(popped),"SPSC order");
+        pm::VoicePlayout playout;
+        pm::VoiceBlock b0,b1;b0.seq=10;b0.pcm.fill(1000);b1.seq=11;b1.pcm.fill(2000);
+        playout.insert(b1);require(playout.pop()==0,"voice prime before audible output");
+        playout.insert(b0);playout.insert(b0);require(playout.duplicate==1,"duplicate counted");
+        for(unsigned i=0;i<144;i++)require(playout.pop()==1000,"out-of-order restored");
+        for(unsigned i=0;i<144;i++)require(playout.pop()==2000,"next packet rendered");
+        for(unsigned i=0;i<144;i++)playout.pop();
+        require(playout.concealed==1,"missing packet concealed");
+        pm::VoicePlayout pressure;
+        for(unsigned i=0;i<10;i++){pm::VoiceBlock b;b.seq=i;pressure.insert(b);}
+        pressure.pop();require(pressure.trimmed>=6&&pressure.queued_frames()<=5*144,"bounded queue trims backlog");
         std::cout<<"Core tests passed\n"; return 0;
     } catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

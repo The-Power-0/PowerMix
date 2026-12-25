@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.0 — Early live LAN voice
+
+- Add opt-in peer discovery/address selection and bidirectional 48 kHz mono PCM16 UDP transport on private Ethernet IPs; dedicated audio/network threads and nonce-matched sessions. Trusted LAN only, unencrypted and unauthenticated.
+- Use supported WASAPI exclusive physical capture/playback, default 3/5 ms requests, explicit stable profile and 10 ms playback-open fallback.
+- Bounded queues, reordering, concealment, adaptive priming, occupancy trimming, microphone mute, remote gain and local session telemetry.
+- Preserve the final requirement for PowerMix-owned virtual render and capture endpoints, integrated game/voice mixing and exclusive physical backend with planned shared fallback. No virtual driver, native live cyclic DMA or CS2 integration yet.
+
 ## 0.1.13 — Final audio validation
 
 - Focus Option 12 on 30-second idle and 45-second bounded synthetic CPU pressure trials for mixed watchdog, precision, and supported exclusive WASAPI duplex.

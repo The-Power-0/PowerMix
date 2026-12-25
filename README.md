@@ -2,7 +2,27 @@
 
 **Native Windows audio control and ultra-low-latency LAN voice — without additional hardware.**
 
-## v0.1.13 — Final audio validation (experimental)
+## v0.2.0 — First LAN voice engine (experimental)
+
+**Option 14 — LIVE LAN VOICE:** direct full-duplex speech between two Windows PCs on a trusted private LAN. Select the physical headset microphone and headphones on each PC, enter their respective Ethernet IPv4 addresses (or use the optional 15-second discovery scan, then explicitly select the other PC), choose low latency or stable, and type TALK on both. If Windows prompts for firewall access, allow Private networks only. UDP 47471 is bound to the selected IP; no server, Internet service, router port forwarding or virtual cable. Discovery sends control packets only; the live stream sends **unencrypted** mono PCM to the selected peer after session matching. Nonces distinguish sessions, not authentication. Do not use on untrusted networks.
+
+- Dedicated high-MMCSS capture and playback threads, separate event-driven network thread. Request 3 ms capture, 5 ms exclusive playback (10 ms fallback or stable preset), 48 kHz mono PCM16 with 3 ms blocks.
+- Bounded SPSC queues; receive-side reordering, duplicate and late rejection, silence concealment, re-priming, adaptive 6–12 ms nominal receive queue (stable starts at 9 ms), and occupancy-based block trimming to bound long-term drift. No full fractional resampler yet.
+- Live counters and local JSON report. M toggles microphone mute, Q or Ctrl+C stops and saves results. No recording or telemetry upload. No physical endpoint changes or driver install.
+- **Actual hardware voice latency is not yet validated.** The 0.1.13 report verified mixed native render shadow queues, not live writes. 0.2.0 uses supported WASAPI exclusive audio I/O on separate threads; previous 5 ms render results were functional in selected diagnostics but the single-threaded extended all-WASAPI test failed. This is the first two-PC live test. No write to a native WaveRT DMA buffer.
+
+### Final application requirement — PowerMix-owned virtual endpoints
+
+PowerMix must provide its own Windows audio endpoints, selectable in CS2 and Windows, without VB-Audio or any third-party virtual cable:
+
+- **PowerMix Game / Headphones:** virtual render endpoint for CS2 and other game audio; the engine receives and mixes this PCM with LAN voice, independently adjustable game/chat and master volume, processing and EQ.
+- **PowerMix Microphone:** virtual capture endpoint for processed physical microphone audio, selectable in CS2 voice settings. Microphone audio must not include incoming voice/game by default, avoiding echo and feedback.
+- Physical EPOS/Realtek devices remain backend endpoints. The intended low-latency mode reserves both physical devices exclusively when supported and routes applications through PowerMix-owned endpoints; an explicit shared-mode fallback is planned for unsupported hardware or coexistence needs.
+- This requires implementing an original Windows virtual audio driver and installer/signing/distribution workflow, format negotiation, device enumeration, gain and clock handling, and testing CS2 compatibility. The native cyclic backend remains a separate experimental optimization until actual live DMA safety and real latency are demonstrated. **None of these virtual devices, game/chat mixer, native live writes, or CS2 integration is shipped in 0.2.0.** Existing optional legacy bridge diagnostics do not fulfill this requirement.
+
+First voice test: close CS2, Mumble and other audio apps; use the low-latency preset with both headsets at low volume, test 120 seconds and send both voice JSON reports. If audio cuts out, retry stable. No reboot required.
+
+## v0.1.13 — Final audio validation (historical)
 
 The Lenovo v0.1.12 report showed functional 3 ms exclusive WASAPI capture with native cyclic playback, including a 20 second watchdog trial with no capture discontinuities. The 6 ms shadow target passed with yielding scheduling; a 4 ms target passed in one full-spin trial at nearly one core of CPU. Neither measures acoustic latency.
 
@@ -277,6 +297,7 @@ The portable core tests also compile on Linux (the application requires Windows)
 | 0.1.0 | Latency Lab, device discovery, shared-mode tests, LAN diagnostics |
 | 0.1.1 | Advanced exclusive and paired tests, experimental VB-Cable bridge |
 | 0.1.2 | Fine exclusive-period tuning, clock progression and synthetic CPU verification |
+| 0.2.0 | Experimental direct LAN voice, supported exclusive audio backend |
 | 0.1.13 | Final idle/load validation, optional local chirp calibration |
 | 0.1.12 | Precision scheduling, corrected shadow model, WASAPI/native pairing |
 | 0.1.11 | Paired cyclic cursors, shadow lead targets, mixed duplex reliability |

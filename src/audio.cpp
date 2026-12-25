@@ -5,6 +5,7 @@
 #include "lowlevel.hpp"
 #include "latency_math.hpp"
 #include "calibration_math.hpp"
+#include "voice.hpp"
 #include <thread>
 #include <atomic>
 #include <set>
@@ -250,3 +251,5 @@ std::string probe_audio(const Endpoint& ep,int seconds){
 #include "tuning.inc"
 
 #include "lowlevel.inc"
+
+#include "voice_audio.inc"
