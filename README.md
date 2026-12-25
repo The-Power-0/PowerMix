@@ -4,7 +4,7 @@
 
 ## Experimental Virtual Cables route (branch prototype)
 
-Option 15 can use separately installed Virtual Cables and USBIP-Win2 in place of the experimental PowerMix driver. PowerMix does not install, bundle, or manage these dependencies.
+Option 15 can use Virtual Cables and USBIP-Win2 in place of the experimental PowerMix driver. The experimental CI bundle includes a companion built from pinned upstream source; when no Virtual Cable endpoints are present, Option 15 can offer to launch it with explicit consent. USBIP is not bundled or installed by PowerMix, and the companion's unpinned installer action is disabled in this build. Installation, elevation, default-device restoration, stopping, and cleanup remain manual and unvalidated.
 
 - Use the original unique endpoint names: send game audio to `Speakers (Virtual Cable 01)` and select `Microphone (Virtual Cable 02)` as the application's microphone. PowerMix routes game loopback to physical headphones and the physical mic to `Speakers (Virtual Cable 02)`.
 
