@@ -4,6 +4,7 @@
 #include <limits>
 #include <algorithm>
 #include <cstddef>
+#include <array>
 namespace pm {
 inline bool valid_cyclic_ring(unsigned bytes,unsigned align,unsigned requested_bytes,unsigned limit_bytes){
     return align&&bytes>0&&bytes>=requested_bytes&&bytes<=limit_bytes&&bytes%align==0;
@@ -92,6 +93,62 @@ struct CursorProgress {
             realtime_packet_progress(segment_ratio());
     }
 };
+// Shadow queue only: no PCM memory access. Positions are paired in a single
+// driver query. A guard models observation age, not a proven DMA safety bound.
+struct LeadTarget {
+    unsigned ms=0;
+    uint64_t eligible=0,blocked=0,rebases=0,gap_bytes=0,planned_bytes=0;
+    uint64_t end=0;
+    bool seeded=false;
+};
+struct CyclicLeadPlanner {
+    uint64_t ring,rate,align;
+    CursorProgress play,write;
+    std::array<LeadTarget,4> targets{{{1},{2},{3},{5}}};
+    uint64_t valid=0,rejected=0,query_errors=0;
+    double previous_begin=0;
+    bool seen=false;
+    CyclicLeadPlanner(uint64_t r,uint64_t b,uint64_t a):ring(r),rate(b),align(a),play{r,b},write{r,b}{}
+    void reject(){
+        ++rejected;
+        for(auto& target:targets)target.seeded=false;
+    }
+    // Returns the forward distance from playback to the driver write cursor
+    // and the modeled guard in bytes. Both must be block aligned.
+    bool add(uint64_t p,uint64_t w,double begin,double end,uint64_t& reserved,uint64_t& guard){
+        if(!ring||!rate||!align||ring%align||p>ring||w>ring||p%align||w%align||
+           !std::isfinite(begin)||!std::isfinite(end)||end<begin){reject();return false;}
+        p%=ring;w%=ring;
+        auto faults=play.invalid+play.ambiguous+write.invalid+write.ambiguous;
+        play.add(p,begin,end);write.add(w,begin,end);
+        double envelope=seen?end-previous_begin:end-begin;
+        previous_begin=begin;seen=true;
+        if(play.invalid+play.ambiguous+write.invalid+write.ambiguous!=faults||
+           envelope<0||envelope*rate>=ring*.5||p==w){reject();return false;}
+        reserved=w>=p?w-p:ring-p+w;
+        guard=uint64_t(std::ceil((envelope+.0005)*rate/align))*align;
+        ++valid;
+        // Local absolute timeline; any ambiguous interval invalidates the
+        // trace grade. After a rejected sample, seed a new shadow segment.
+        const uint64_t base=play.first_offset+play.advanced;
+        for(auto& t:targets){
+            const uint64_t target_bytes=(rate*t.ms/1000/align)*align;
+            if(guard>=ring||reserved>=ring-guard||target_bytes<=reserved+guard||target_bytes>=ring-guard){
+                ++t.blocked;continue;
+            }
+            ++t.eligible;
+            const uint64_t safe_start=base+reserved+guard;
+            const uint64_t desired=base+target_bytes;
+            if(!t.seeded){t.end=safe_start;t.seeded=true;}
+            else if(t.end<safe_start){++t.rebases;t.gap_bytes+=safe_start-t.end;t.end=safe_start;}
+            if(t.end<desired){t.planned_bytes+=desired-t.end;t.end=desired;}
+        }
+        return true;
+    }
+    bool verified(double duration)const{
+        return !query_errors&&!rejected&&valid>2&&play.verified(duration)&&write.verified(duration);
+    }
+};
 enum class WaveProfile { hybrid=0,event_watchdog=1,spin_affinity=2 };
 inline const char* wave_profile_name(WaveProfile profile){
     switch(profile){
@@ -106,12 +163,13 @@ struct WaveStage {
     WaveProfile profile=WaveProfile::hybrid;
     unsigned render_bits=16;
     bool render_notify=true;
+    bool lead_analysis=false;
 };
 // Keep the original stage IDs intact. Architecture stages add exact frame
 // requests, 16-bit or 24-valid-in-32 PCM, plain cyclic controls and duplex.
 inline constexpr unsigned arch_render_frames[]={480,256,192,96,64,32};
 inline constexpr unsigned capture_sweep_frames[]={240,96,48,24};
-inline constexpr int arch_render_start=73,plain_render_start=97,arch_duplex_start=99,max_wave_stage=194;
+inline constexpr int arch_render_start=73,plain_render_start=97,arch_duplex_start=99,plain_lead_stage=195,mixed_duplex_start=196,max_wave_stage=203;
 inline int aligned_render_stage(int format,int size,bool spin=false){
     return arch_render_start+(format*6+size)*2+int(spin);
 }
@@ -119,6 +177,7 @@ inline int plain_render_stage(int format){return plain_render_start+format;}
 inline int aligned_duplex_stage(int capture,int format,int size,bool spin=false){
     return arch_duplex_start+((capture*2+format)*6+size)*2+int(spin);
 }
+inline int mixed_duplex_stage(int capture,bool spin){return mixed_duplex_start+capture*2+int(spin);}
 inline bool decode_wave_stage(int stage,WaveStage& out){
     out={};if(stage<0||stage>max_wave_stage)return false;
     if(!stage)return true;
@@ -139,6 +198,16 @@ inline bool decode_wave_stage(int stage,WaveStage& out){
     if(stage<arch_duplex_start){
         out.render=480;out.render_bits=stage==plain_render_start?16u:32u;out.render_notify=false;
         out.profile=WaveProfile::event_watchdog;return true;
+    }
+    if(stage>=plain_lead_stage){
+        out.render=480;out.render_notify=false;out.lead_analysis=true;
+        out.profile=WaveProfile::event_watchdog;
+        if(stage>=mixed_duplex_start){
+            const int i=stage-mixed_duplex_start;
+            out.capture=capture_sweep_frames[i/2];
+            out.profile=i%2?WaveProfile::spin_affinity:WaveProfile::hybrid;
+        }
+        return true;
     }
     const int i=stage-arch_duplex_start;
     out.profile=i%2?WaveProfile::spin_affinity:WaveProfile::hybrid;

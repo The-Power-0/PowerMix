@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.11 — Cyclic lead and mixed duplex lab
+
+- Prioritize the verified PCM16 traditional cyclic playback path; compare baseline and paired position-query RUN.
+- Add read-only paired play/write cursor summaries and guarded shadow queue planning for 1, 2, 3 and 5 ms, including blocked windows and gaps. No live DMA writes.
+- Pair strictly verified notification capture with traditional cyclic playback; retry alternate capture policy or a larger verified size and separately grade longer hybrid reliability.
+- Retain worker isolation, safe cleanup, discovery-only grading, silent playback and WASAPI fallback.
+- Test ring wrap, equal/unaligned positions, delayed observations, shadow gaps and mixed-stage mapping.
+
 ## 0.1.10 — Playback architecture lab
 
 - Compare aligned 256/480-frame notification allocations in two PCM formats; report exact requested and actual bytes, and accepted pin format.

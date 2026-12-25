@@ -449,7 +449,7 @@ std::string allocation_trial(const Filter& filter,const CandidatePin& p,unsigned
 #include "wavert_active.inc"
 
 }
-static std::string ks_impl(const Endpoint& mic,const Endpoint& hp,bool allocate,int active_capture,int active_render,int seconds,bool& verified,bool& discovery,bool& safe,WaveProfile profile,unsigned render_bits=16,bool render_notify=true){
+static std::string ks_impl(const Endpoint& mic,const Endpoint& hp,bool allocate,int active_capture,int active_render,int seconds,bool& verified,bool& discovery,bool& safe,WaveProfile profile,unsigned render_bits=16,bool render_notify=true,bool lead_analysis=false){
     if(!mic.capture||hp.capture)throw std::runtime_error("Select physical capture and render endpoints");
     auto mp=topology_paths(mic),rp=topology_paths(hp);
     auto fs=filters(mp.paths,rp.paths);
@@ -586,7 +586,8 @@ static std::string ks_impl(const Endpoint& mic,const Endpoint& hp,bool allocate,
                 if(pin->capture)mask=first_cpu;
                 else mask=second_cpu?second_cpu:first_cpu;
             }
-            out=active_trial(fs[pin->filter],*pin,unsigned(frames),seconds,profile,mask,render_bits,render_notify);
+            const auto actual_profile=!pin->capture&&!render_notify?WaveProfile::event_watchdog:profile;
+            out=active_trial(fs[pin->filter],*pin,unsigned(frames),seconds,actual_profile,mask,render_bits,render_notify,lead_analysis);
         };
         if(active_capture>0&&active_render>0){
             std::jthread a([&]{run(active_m,active_capture,m);});
@@ -598,6 +599,8 @@ static std::string ks_impl(const Endpoint& mic,const Endpoint& hp,bool allocate,
         verified=(active_capture<=0||m.functional)&&(active_render<=0||r.functional)&&
             (!(active_capture>0&&active_render>0)||overlap>=seconds*.9);
         bool strict=verified&&(active_capture<=0||m.strict)&&(active_render<=0||r.strict);
+        if(lead_analysis&&active_capture>0&&active_render>0)verified=strict;
+        if(active_capture>0&&active_render<=0)verified=m.strict;
         discovery=(active_capture>0&&active_render<=0&&m.discovery)||verified;
         safe=m.safe&&r.safe;
         o<<",\"active\":{\"capture\":"<<(m.json.empty()?"null":m.json)<<",\"render\":"<<(r.json.empty()?"null":r.json)
@@ -616,7 +619,7 @@ std::string wavert_stage(const Endpoint& mic,const Endpoint& hp,int seconds,int 
     WaveStage trial;
     if(seconds<3||seconds>30||!decode_wave_stage(stage,trial))throw std::runtime_error("Invalid WaveRT diagnostic stage");
     bool verified=false,discovery=false,safe=true;
-    auto payload=ks_impl(mic,hp,stage==0,int(trial.capture),int(trial.render),seconds,verified,discovery,safe,trial.profile,trial.render_bits,trial.render_notify);
+    auto payload=ks_impl(mic,hp,stage==0,int(trial.capture),int(trial.render),seconds,verified,discovery,safe,trial.profile,trial.render_bits,trial.render_notify,trial.lead_analysis);
     return "{\"active_verified\":"+std::string(verified?"true":"false")+
         ",\"active_discovery_candidate\":"+(discovery?"true":"false")+
         ",\"active_safe_to_continue\":"+(safe?"true":"false")+

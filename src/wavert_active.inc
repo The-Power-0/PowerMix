@@ -152,7 +152,7 @@ bool unsupported_property(DWORD err){
     return err==ERROR_NOT_SUPPORTED||err==ERROR_INVALID_FUNCTION||err==ERROR_NOT_FOUND||err==ERROR_SET_NOT_FOUND;
 }
 ActiveResult active_trial(const Filter& filter,const CandidatePin& p,unsigned requested,int seconds,WaveProfile profile,DWORD_PTR affinity_mask,
-    unsigned render_bits=16,bool render_notify=true){
+    unsigned render_bits=16,bool render_notify=true,bool lead_analysis=false){
     ActiveResult result;std::ostringstream o;
     const bool notify=p.capture||render_notify;
     o<<"{\"direction\":"<<q(p.capture?"capture":"render")<<",\"filter_index\":"<<p.filter+1<<",\"pin_id\":"<<p.pin
@@ -309,6 +309,10 @@ ActiveResult active_trial(const Filter& filter,const CandidatePin& p,unsigned re
          <<",\"hybrid_spin_tail_us\":"<<number(spin_tail*1e6);
         if(!notify&&!timer_ok&&!mapped_spin)return finish("plain_poll_timer",ERROR_NOT_SUPPORTED);
         if(notify)ResetEvent(s.notification.h);
+        const bool lead_enabled=lead_analysis&&!notify&&!p.capture;
+        CyclicLeadPlanner lead{ring.ActualBufferSize,w.nAvgBytesPerSec,w.nBlockAlign};
+        std::vector<double> reserved_ms,guard_ms;
+        if(lead_enabled){reserved_ms.reserve(size_t(seconds)*2000);guard_ms.reserve(size_t(seconds)*2000);}
         auto run_begin=RtClock::now();
         r=s.transition(KSSTATE_RUN);if(!r.ok)return finish("run",r.error);
         result.started=true;result.start=RtClock::now();
@@ -348,6 +352,22 @@ ActiveResult active_trial(const Filter& filter,const CandidatePin& p,unsigned re
                 last_position_error=cr.error;
                 if(!cursor.seen&&unsupported_property(cr.error))position_supported=false;
                 else ++position_errors;
+            }
+        };
+        bool lead_supported=true;
+        auto sample_lead=[&](){
+            if(!lead_enabled||!lead_supported)return;
+            KSAUDIO_POSITION pos{};
+            auto begin=RtClock::now();
+            auto lr=s.io.get(s.pin.h,KSPROPSETID_Audio,KSPROPERTY_AUDIO_POSITION,pos);
+            auto end=RtClock::now();
+            uint64_t reserved=0,guard=0;
+            if(!lr.ok||lr.bytes<sizeof(pos)){++lead.query_errors;lead.reject();if(!lead.valid&&unsupported_property(lr.error))lead_supported=false;return;}
+            if(lead.add(pos.PlayOffset,pos.WriteOffset,time_since_run(begin),time_since_run(end),reserved,guard)){
+                if(reserved_ms.size()<reserved_ms.capacity()){
+                    reserved_ms.push_back(1000.0*reserved/w.nAvgBytesPerSec);
+                    guard_ms.push_back(1000.0*guard/w.nAvgBytesPerSec);
+                }
             }
         };
         const auto count_interval=std::chrono::duration_cast<RtClock::duration>(
@@ -400,6 +420,7 @@ ActiveResult active_trial(const Filter& filter,const CandidatePin& p,unsigned re
         };
         if(!service_render(initial_count)){++write_errors;}
         if(!cursor.seen)sample_cursor();
+        sample_lead();
         auto next_presentation=result.start;
         auto next_poll=RtClock::now()+poll_interval;
         if(timer_ok)timer_ok=arm_poll(next_poll);
@@ -438,6 +459,7 @@ ActiveResult active_trial(const Filter& filter,const CandidatePin& p,unsigned re
             if(poll){
                 auto before=cursor.advanced;
                 sample_cursor();
+                sample_lead();
                 if(cursor.advanced>before)last_progress=RtClock::now();
                 next_poll=RtClock::now()+poll_interval;
                 if(timer_ok)timer_ok=arm_poll(next_poll);
@@ -546,6 +568,34 @@ ActiveResult active_trial(const Filter& filter,const CandidatePin& p,unsigned re
         }
         s.cleanup();
         if(s.cleanup_error){result.strict=result.functional=result.discovery=result.safe=false;}
+        if(lead_enabled){
+            const bool trace=result.functional&&lead.verified(elapsed);
+            o<<",\"shadow_write_lead\":{\"live_pcm_writes\":false,\"trace_verified\":"<<(trace?"true":"false")
+             <<",\"valid_pairs\":"<<lead.valid<<",\"rejected_pairs\":"<<lead.rejected
+             <<",\"query_errors\":"<<lead.query_errors
+             <<",\"driver_play_progress_ratio\":"<<number(lead.play.ratio())
+             <<",\"driver_write_progress_ratio\":"<<number(lead.write.ratio())
+             <<",\"play_ambiguous\":"<<lead.play.ambiguous<<",\"write_ambiguous\":"<<lead.write.ambiguous
+             <<",\"play_invalid\":"<<lead.play.invalid<<",\"write_invalid\":"<<lead.write.invalid
+             <<",\"max_pair_gap_ms\":"<<number(lead.play.max_gap*1000)
+             <<",\"max_pair_query_ms\":"<<number(lead.play.max_query*1000)
+             <<",\"reserved_lead_min_ms\":"<<number(percentile(reserved_ms,0))
+             <<",\"reserved_lead_p50_ms\":"<<number(percentile(reserved_ms,.5))
+             <<",\"reserved_lead_p95_ms\":"<<number(percentile(reserved_ms,.95))
+             <<",\"reserved_lead_max_ms\":"<<number(percentile(reserved_ms,1))
+             <<",\"modeled_guard_p95_ms\":"<<number(percentile(guard_ms,.95))
+             <<",\"modeled_guard_max_ms\":"<<number(percentile(guard_ms,1))
+             <<",\"targets\":[";
+            bool first_target=true;
+            for(const auto& t:lead.targets){
+                if(!first_target)o<<",";first_target=false;
+                bool candidate=trace&&t.eligible==lead.valid&&!t.blocked&&!t.rebases;
+                o<<"{\"target_ms\":"<<t.ms<<",\"eligible_pairs\":"<<t.eligible<<",\"blocked_pairs\":"<<t.blocked
+                 <<",\"shadow_rebases\":"<<t.rebases<<",\"shadow_gap_bytes\":"<<t.gap_bytes
+                 <<",\"planned_bytes\":"<<t.planned_bytes<<",\"shadow_candidate\":"<<(candidate?"true":"false")<<"}";
+            }
+            o<<"],\"note\":\"Read-only shadow planning; guard is observed query envelope plus 0.5 ms, not a certified hardware write boundary. No live writes or latency measurement.\"}";
+        }
         o<<",\"elapsed_seconds\":"<<number(elapsed)<<",\"mmcss_high\":"<<(priority.high?"true":"false")
          <<",\"audio_thread_cpu_percent_one_logical_processor\":"<<number(cpu_end>=cpu_start&&elapsed>0?
              double(cpu_end-cpu_start)/100000.0/elapsed:std::numeric_limits<double>::quiet_NaN())

@@ -2,7 +2,21 @@
 
 **Native Windows audio control and ultra-low-latency LAN voice — without additional hardware.**
 
-## v0.1.10 — Playback architecture lab (experimental)
+## v0.1.11 — Cyclic lead and mixed duplex lab (experimental)
+
+The Lenovo v0.1.10 report verified the traditional PCM16 cyclic render path: 4,096 actual bytes (21.333 ms ring), nominal cursor progression, no ambiguous gaps, and roughly 1.9% of one logical CPU. The final driver play/write snapshot was 192 bytes apart (1 ms at 48 kHz stereo PCM16). This is only a single snapshot, not a measured playback delay. Notification render did not pass.
+
+Option 12 now focuses on that working interface:
+
+- Repeat the traditional cyclic control, then measure paired driver play/write positions during a separate RUN trial. Independently grade both driver cursors without substituting the mapped cursor; report lead min/median/p95/max, query duration, gaps and errors.
+- Simulate 1, 2, 3 and 5 ms queue targets. The shadow planner excludes the reported reserved arc and adds an observation-envelope + 0.5 ms guard. Report eligible/blocked snapshots, modeled queue gaps/rebases and planned bytes. Any invalid/ambiguous trace prevents candidate grading. The guard is a hypothesis, not a certified DMA safety bound. No writes occur during RUN.
+- Retain the adaptive notification capture sweep; only strict capture candidates and a verified plain render control qualify for concurrent trials. Render uses a yielding watchdog; capture uses the verified short profile (retry with alternate profile or a larger independently verified capture size).
+- After a passing 10-second mixed duplex trial, run a separate 20–30 second hybrid-capture reliability trial. Report its grade separately from short duplex success; compare per-thread CPU usage.
+- Preserve isolated workers, fail-closed cleanup, progress journals and WASAPI fallback. Neither captured PCM nor live audio is transported. Allocated ring capacity and cursor separation are not acoustic latency.
+
+**Retest on Lenovo:** restart, close CS2, Mumble and other audio apps, select option 12 and the physical Realtek mic/headphones, accept the default 5 seconds, type RUN. Keep headphone volume low. Send the report JSON and progress JSONL if interrupted.
+
+## v0.1.10 — Playback architecture lab (historical)
 
 The Lenovo v0.1.9 report passed strict 5.333 ms and 2 ms capture rings; active 1.333 ms and 0.667 ms capture were discovery-only because of a few ambiguous observation gaps. All three render scheduling profiles stalled at register position 960 bytes, with allocated size 1,024 bytes, one notification and packet count 1. The requested size was 960 bytes. This suggests an alignment or initialization hypothesis, not a proven cause.
 
@@ -244,6 +258,7 @@ The portable core tests also compile on Linux (the application requires Windows)
 | 0.1.0 | Latency Lab, device discovery, shared-mode tests, LAN diagnostics |
 | 0.1.1 | Advanced exclusive and paired tests, experimental VB-Cable bridge |
 | 0.1.2 | Fine exclusive-period tuning, clock progression and synthetic CPU verification |
+| 0.1.11 | Paired cyclic cursors, shadow lead targets, mixed duplex reliability |
 | 0.1.10 | Exact-size playback controls, cyclic allocation, PCM format sweep |
 | 0.1.9 | Independent render packet polling, adaptive profiles, exploration grading and retries |
 | 0.1.8 | Validated mapped position register, bounded polling and render-first trials |

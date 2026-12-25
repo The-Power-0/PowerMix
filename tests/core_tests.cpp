@@ -141,6 +141,30 @@ int main() {
             require(pm::decode_wave_stage(pm::plain_render_stage(format),stage)&&stage.capture==0&&stage.render==480&&
                 !stage.render_notify&&stage.render_bits==(format?32u:16u),"non-notification cyclic control");
         }
+        require(pm::decode_wave_stage(pm::plain_lead_stage,stage)&&stage.lead_analysis&&!stage.render_notify&&stage.capture==0&&stage.render==480,"plain lead stage");
+        for(int i=0;i<4;i++)for(bool spin:{false,true}){
+            require(pm::decode_wave_stage(pm::mixed_duplex_stage(i,spin),stage)&&stage.lead_analysis&&!stage.render_notify&&stage.render==480&&stage.capture==pm::capture_sweep_frames[i]&&stage.profile==(spin?pm::WaveProfile::spin_affinity:pm::WaveProfile::hybrid),"mixed duplex stage");
+        }
+        pm::CyclicLeadPlanner lead(4096,192000,4);
+        uint64_t reserved=0,guard=0;
+        for(unsigned i=0;i<=10000;i++){
+            auto pos=(uint64_t(i)*96)%4096;
+            require(lead.add(pos,(pos+192)%4096,i*.0005,i*.0005+.00001,reserved,guard),"valid paired ring");
+            require(reserved==192&&guard>=96,"wrap across reserved arc");
+        }
+        require(lead.verified(5),"paired continuous real-time proof");
+        require(lead.targets[0].blocked==lead.valid&&lead.targets[2].eligible==lead.valid&&lead.targets[2].rebases==0,"lead target safety and continuity");
+        require(!lead.add(0,0,5.0005,5.00051,reserved,guard)&&!lead.verified(5),"equal cursors are ambiguous");
+        pm::CyclicLeadPlanner gap(4096,192000,4);
+        require(gap.add(0,192,0,.00001,reserved,guard),"initial lead");
+        require(gap.add(960,1152,.005,.00501,reserved,guard),"bounded gap observation");
+        require(gap.targets[3].blocked>0,"late observations block small write targets");
+        require(!gap.add(1,192,.006,.00601,reserved,guard),"unaligned cursor rejected");
+        pm::CyclicLeadPlanner missed(4096,192000,4);
+        require(missed.add(0,192,0,.00001,reserved,guard),"seed shadow queue");
+        require(missed.add(480,672,.0025,.00251,reserved,guard),"guarded shadow advance");
+        require(missed.add(576,768,.003,.00301,reserved,guard),"shadow resumes after blocked target");
+        require(missed.targets[2].rebases>0&&missed.targets[2].gap_bytes>0,"shadow underrun not hidden");
         require(!pm::decode_wave_stage(pm::max_wave_stage+1,stage),"invalid stage rejected");
         uint32_t next=0;
         require(pm::next_render_packet(0,0,next)&&next==1,"prime only packet zero then run");
