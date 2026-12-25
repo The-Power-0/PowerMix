@@ -1,0 +1,74 @@
+name: Publish verified 0.5.0 alpha
+on:
+  push:
+    branches: [development/mixamp-release]
+    paths: ['.github/workflows/publish-0.5.0-alpha.yml']
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: powermix-0.5.0-alpha-publication
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.repository == 'The-Power-0/PowerMix' && github.ref == 'refs/heads/development/mixamp-release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: The-Power-0/PowerMix
+      SOURCE_SHA: 3f46701db044e6574f8908d7170c7326eb34d237
+      RUN_ID: '51814516907'
+      ARTIFACT_ID: '17859514514'
+      ARTIFACT_SHA: e9e8fe6006b0de18b4521e84efbb418476955a9607a1d2e2e2b8553d146978
+      TAG: v0.5.0-alpha
+    steps:
+      - name: Verify immutable successful build and artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$REPO/actions/runs/$RUN_ID" | jq -e --arg sha "$SOURCE_SHA" '.status == "completed" and .conclusion == "success" and .head_sha == $sha and .event == "push"'
+          gh api "repos/$REPO/actions/artifacts/$ARTIFACT_ID" | jq -e --arg digest "sha256:$ARTIFACT_SHA" --argjson run "$RUN_ID" '.name == "PowerMix-v0.5.0-alpha-installer-x64" and .expired == false and .digest == $digest and .workflow_run.id == $run'
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            echo "Release already exists; refusing overwrite."
+            exit 1
+          fi
+          gh api "repos/$REPO/actions/artifacts/$ARTIFACT_ID/zip" > installer.zip
+          echo "$ARTIFACT_SHA  installer.zip" | sha256sum -c -
+          mkdir release
+          unzip -j installer.zip 'PowerMix-0.5.0-alpha-Setup-x64.exe' 'SHA256.txt' -d release
+          cd release
+          python3 - <<'PY'
+          import hashlib, pathlib, re
+          exe = pathlib.Path("PowerMix-0.5.0-alpha-Setup-x64.exe")
+          check = pathlib.Path("SHA256.txt").read_bytes()
+          if check[:2] in (b"\xff\xfe", b"\xfe\xff"):
+              s = check.decode("utf-16")
+          else:
+              s = check.decode("utf-8-sig")
+          expected = re.search(r"(?im)^Hash\s*:\s*([0-9a-f]{64})\s*$", s)
+          actual = hashlib.sha256(exe.read_bytes()).hexdigest()
+          if not expected or expected.group(1).lower() != actual:
+              raise SystemExit("Installer checksum mismatch")
+          pathlib.Path("SHA256.txt").write_text(f"{actual}  {exe.name}\n", encoding="ascii")
+          PY
+      - name: Publish alpha from the verified source commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          cat > notes.md <<'EOF'
+          ## PowerMix 0.5.0 alpha — Windows x64
+
+          Native desktop mixer for game audio, LAN voice and virtual microphone routing. This is an experimental prerelease, not a stable or production-qualified release.
+
+          ### Setup
+          Download `PowerMix-0.5.0-alpha-Setup-x64.exe` (SHA-256 in the accompanying file). The application installer itself is not production code-signed. It downloads the pinned USB/IP 0.9.8.1 vendor installer only when necessary and verifies its exact hash and Windows Authenticode trust before execution. It preserves a healthy signed existing USB/IP controller, requests approval before repairing an incomplete installation, and requests a reboot after installing the dependency. No security enforcement is disabled. The first-party unsigned WaveRT driver is NOT installed.
+
+          Use a noncritical Windows 10/11 x64 PC or VM first. After installation, open PowerMix, choose Prepare virtual audio, approve the companion UAC prompt, and select the correct physical microphone/headphones and virtual game/mic endpoints.
+
+          ### Validation
+          Windows compilation, automated tests, installer build and upstream installer signature preflight passed. Actual Windows installation, skip/repair behavior, CS2 isolation, acoustic latency and sustained two-PC LAN tests remain unverified. LAN voice is plaintext on trusted private networks only; never port-forward it.
+
+          [Validation checklist](https://github.com/The-Power-0/PowerMix/blob/3f46701db044e6574f8908d7170c7326eb34d237/docs/ALPHA-VALIDATION.md) · [Verified CI build](https://github.com/The-Power-0/PowerMix/actions/runs/51814516907)
+          EOF
+          gh release create "$TAG" release/PowerMix-0.5.0-alpha-Setup-x64.exe release/SHA256.txt --repo "$REPO" --target "$SOURCE_SHA" --title "PowerMix 0.5.0 Alpha" --prerelease --notes-file notes.md
