@@ -53,7 +53,7 @@ void pm_local_render(Stream& s,BridgeQueue& queue,uint64_t& rendered,float gain,
     check(s.render->ReleaseBuffer(n,0),"Virtual route render release");rendered+=n;
 }
 }
-std::string virtual_audio_test(const Endpoint& mic,const Endpoint& headphones,const Endpoint& game,const Endpoint& feed,const Endpoint& virtual_mic,int seconds,unsigned gain){
+std::string virtual_audio_test(const Endpoint& mic,const Endpoint& headphones,const Endpoint& game,const Endpoint& feed,const Endpoint& virtual_mic,int seconds,unsigned gain, LocalRouteControls* controls){
     const bool legacy=game.name.find("PowerMix Game")!=std::string::npos && feed.name.find("PowerMix Mic Feed")!=std::string::npos && virtual_mic.name.find("PowerMix Microphone")!=std::string::npos;
     const bool cables=game.name=="Speakers (Virtual Cable 01)" && feed.name=="Speakers (Virtual Cable 02)" && virtual_mic.name=="Microphone (Virtual Cable 02)";
     if(!mic.capture || headphones.capture || game.capture || feed.capture || !virtual_mic.capture || pm_endpoint(mic) || pm_endpoint(headphones) || !(legacy || cables) || game.id==feed.id || mic.id==virtual_mic.id || headphones.id==game.id || headphones.id==feed.id || seconds<10 || seconds>600 || gain>100)
@@ -76,8 +76,8 @@ std::string virtual_audio_test(const Endpoint& mic,const Endpoint& headphones,co
     uint64_t game_frames=0,mic_frames=0,hp_frames=0,feed_frames=0,game_discont=0,mic_discont=0,monitor_frames=0,monitor_signal=0;
     auto end=Clock::now()+std::chrono::seconds(seconds);bool muted=false;unsigned mic_gain=100;MixProcessor mic_processor;
     std::cout<<"Routing game to physical headphones and physical mic to "<<virtual_mic.name<<". Q stops, M mutes mic, -/+ adjusts mic gain. No LAN.\n"<<std::flush;
-    while(Clock::now()<end){
-        if(_kbhit()){auto k=_getch();if(k=='-'||k=='+'||k=='='){if(k=='-')mic_gain=mic_gain>=10?mic_gain-10:0;else mic_gain=mic_gain<=190?mic_gain+10:200;mic_processor.set_mic_gain(float(mic_gain)/100.f);std::cout<<"Mic gain "<<mic_gain<<"%\n"<<std::flush;}if(k=='q'||k=='Q')break;if(k=='m'||k=='M'){muted=!muted;mic_queue.read=mic_queue.count=0;std::cout<<(muted?"Mic muted\n":"Mic live\n");}}
+    while((controls || Clock::now()<end) && (!controls || !controls->stop.load())){
+        if(controls){muted=controls->muted.load();mic_processor.set_mic_gain(float(controls->mic_gain.load())/100.f);}else if(_kbhit()){auto k=_getch();if(k=='-'||k=='+'||k=='='){if(k=='-')mic_gain=mic_gain>=10?mic_gain-10:0;else mic_gain=mic_gain<=190?mic_gain+10:200;mic_processor.set_mic_gain(float(mic_gain)/100.f);std::cout<<"Mic gain "<<mic_gain<<"%\n"<<std::flush;}if(k=='q'||k=='Q')break;if(k=='m'||k=='M'){muted=!muted;mic_queue.read=mic_queue.count=0;std::cout<<(muted?"Mic muted\n":"Mic live\n");}}
         auto wait=WaitForMultipleObjects(5,handles,FALSE,100);
         if(wait==WAIT_FAILED)throw std::runtime_error("Virtual route event wait failed");
         if(wait==WAIT_TIMEOUT)continue;
