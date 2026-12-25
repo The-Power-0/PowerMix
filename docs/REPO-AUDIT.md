@@ -1,3 +1,5 @@
+> Historical audit: the experimental first-party kernel driver has since been retired; the current route is Virtual Cables + signed USB/IP. See the [current signing plan](PRIVATE-SIGNING.md).
+
 # PowerMix repository audit — 2026-12-25
 
 ## Baseline

@@ -40,9 +40,9 @@ bool virtual_name(const pm::Endpoint& ep){return ep.name.find("PowerMix")!=std::
 bool appropriate(const pm::Endpoint& ep,int i){
     if(ep.capture!=(i==0||i==4))return false;
     if(i<2)return !virtual_name(ep);
-    if(i==2)return ep.name=="Speakers (Virtual Cable 01)"||ep.name.find("PowerMix Game")!=std::string::npos;
-    if(i==3)return ep.name=="Speakers (Virtual Cable 02)"||ep.name.find("PowerMix Mic Feed")!=std::string::npos;
-    return ep.name=="Microphone (Virtual Cable 02)"||ep.name.find("PowerMix Microphone")!=std::string::npos;
+    if(i==2)return ep.name=="Speakers (Virtual Cable 01)";
+    if(i==3)return ep.name=="Speakers (Virtual Cable 02)";
+    return ep.name=="Microphone (Virtual Cable 02)";
 }
 bool checked(HWND h){return SendMessageW(h,BM_GETCHECK,0,0)==BST_CHECKED;}
 bool selected(pm::Endpoint (&out)[5]){
@@ -119,9 +119,8 @@ void prepare_virtual(HWND h){
 void start_route(HWND h){
     if(app.running||app.closing)return;
     pm::Endpoint ep[5];if(!selected(ep))return;
-    if((ep[2].name.find("PowerMix")!=std::string::npos)!=(ep[3].name.find("PowerMix")!=std::string::npos)||
-       (ep[2].name.find("PowerMix")!=std::string::npos)!=(ep[4].name.find("PowerMix")!=std::string::npos)){
-        MessageBoxW(h,L"Use either both Virtual Cable pairs or all first-party PowerMix endpoints.",L"Invalid route",MB_OK|MB_ICONWARNING);return;
+    for(int i=0;i<5;++i)if(!appropriate(ep[i],i)){
+        MessageBoxW(h,L"Select the two Virtual Cable pairs and physical endpoints.",L"Invalid route",MB_OK|MB_ICONWARNING);return;
     }
     bool use_lan=checked(app.lan);pm::VoiceConfig cfg;cfg.local=text(app.local);cfg.peer=text(app.peer);cfg.seconds=0;
     if(use_lan){

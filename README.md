@@ -6,7 +6,7 @@
 
 - Native GUI with independent game/chat/master/mic gain, microphone mute, local-only and explicit LAN voice, device selection/refresh, and a **Prepare virtual audio** action that launches the pinned companion with two loopback cables. Accept the companion's Windows UAC prompt; the app waits for endpoints. Closing PowerMix requests its own companion to close; an independently started companion is untouched.
 - Windows x64 installer downloads USB/IP 0.9.8.1 from the fixed upstream GitHub release only if missing, verifies pinned SHA-256 and Windows Authenticode validity, blocks abnormal kernel code-integrity mode, then launches the vendor installer. No unsigned PowerMix kernel driver or security bypass. A failed download or verification stops setup. A reboot is requested after installing the dependency. Setup skips the download when the installed executable and a present, healthy, signed USB/IP virtual host controller are both detected. Broken or incomplete installations require explicit repair approval; an indeterminate PnP query blocks automatic setup. Compatibility still requires endpoint testing. Uninstall PowerMix separately from USB/IP (which may be shared with other applications).
-- **Current dependency route is not our first-party driver:** Virtual Cables (BSD-2-Clause; pinned sources and notices) uses USB/IP and built-in Windows USB Audio. The setup itself is an unsigned alpha application package. The first-party WaveRT driver remains unsigned and separately built for development only.
+- **Virtual audio dependency:** Virtual Cables (BSD-2-Clause; pinned sources and notices) uses USB/IP and built-in Windows USB Audio. The custom WaveRT kernel driver has been retired; its source remains in Git history. The published 0.5.0 alpha is unsigned; see [private signing](docs/PRIVATE-SIGNING.md) for future builds.
 - In the GUI, use **Prepare virtual audio**, wait for the unique virtual endpoints, select physical devices and the 01 game/02 microphone routes, then press Start. Set CS2 output to Speakers (Virtual Cable 01) and input to Microphone (Virtual Cable 02). Never use the internal mic feed as a default playback device. For trusted LAN voice, enter each PC's local and other PC's peer IPv4; approve the explicit session. GUI saves a local diagnostic report on normal stop.
 - Put both PCs on the same version. No claims of exact acoustic latency or stable in-game performance yet. Read the [test checklist](docs/ALPHA-VALIDATION.md) before using in competitive matches.
 
@@ -15,9 +15,9 @@ The native desktop now combines local virtual routes and optional persistent tru
 
 This is a development milestone, not a validated production release. The integrated virtual route, queue timing, virtual device format, actual microphone isolation and CS2 performance must be tested on Windows. The LAN remains plaintext, trusted networks only. The original CLI diagnostics remain available.
 
-## Experimental Virtual Cables route (branch prototype)
+## Virtual Cables route (alpha)
 
-Option 15 can use Virtual Cables and USBIP-Win2 in place of the experimental PowerMix driver. The experimental CI bundle includes a companion built from pinned upstream source; when no Virtual Cable endpoints are present, Option 15 can offer to launch it with explicit consent. USBIP is not bundled or installed by PowerMix, and the companion's unpinned installer action is disabled in this build. Installation, elevation, default-device restoration, stopping, and cleanup remain manual and unvalidated.
+Option 15 uses Virtual Cables and USB/IP-Win2. The CI bundle includes a companion built from pinned upstream source; when endpoints are missing, Option 15 can offer to launch it with explicit consent. Setup handles the pinned, independently signed USB/IP installation. The companion's unpinned download is disabled. Runtime lifecycle and routing still require validation.
 
 - Use the original unique endpoint names: send game audio to `Speakers (Virtual Cable 01)` and select `Microphone (Virtual Cable 02)` as the application's microphone. PowerMix routes game loopback to physical headphones and the physical mic to `Speakers (Virtual Cable 02)`.
 
@@ -27,12 +27,9 @@ Option 15 can use Virtual Cables and USBIP-Win2 in place of the experimental Pow
 
 - The exact packaged driver signing and redistribution remain unverified. The inspected USBIP installer had a valid signature; the inspected Virtual Cables installer had no visible signature. Check upstream licenses before redistribution.
 
-  ## v0.3.0 — First-party virtual audio driver foundation (experimental)
+## v0.3.0 — Retired first-party driver experiment (historical)
 
-- Reproducible PowerMix WaveRT driver source based on pinned Microsoft SysVAD (MS-PL), with distinct PowerMix Game, PowerMix Microphone, and internal PowerMix Mic Feed interfaces. Bounded 48 kHz PCM routes, no sample tone generator, no PCM files.
-- New **Option 15** isolated local audio routing test: game loopback → exclusive physical headphones; exclusive physical microphone → internal feeder → virtual microphone. No game-to-microphone path, no LAN in this test.
-- Option 14 remains the 0.2.2 persistent LAN voice engine; no driver is needed for this mode. Combining virtual routes with LAN voice, independent game/chat mix, and production driver signing are not implemented in this milestone.
-- Driver build and portable build are separate. Driver package is unsigned development output if WDK compilation/catalog generation succeeds; do not install on normal gaming PCs. See [driver/README.md](driver/README.md) for scope and requirements. Actual driver loading, Windows endpoint enumeration, CS2 routing and latency are not yet validated.
+The custom WaveRT kernel driver is no longer built, packaged, or selected. Git history preserves the experiment. Physical-device WaveRT diagnostics remain available independently.
 
 ## v0.2.2 — Persistent LAN voice and device profiles (experimental)
 
@@ -70,7 +67,7 @@ PowerMix must provide its own Windows audio endpoints, selectable in CS2 and Win
 - **PowerMix Game / Headphones:** virtual render endpoint for CS2 and other game audio; the engine receives and mixes this PCM with LAN voice, independently adjustable game/chat and master volume, processing and EQ.
 - **PowerMix Microphone:** virtual capture endpoint for processed physical microphone audio, selectable in CS2 voice settings. Microphone audio must not include incoming voice/game by default, avoiding echo and feedback.
 - Physical EPOS/Realtek devices remain backend endpoints. The intended low-latency mode reserves both physical devices exclusively when supported and routes applications through PowerMix-owned endpoints; an explicit shared-mode fallback is planned for unsupported hardware or coexistence needs.
-- This requires implementing an original Windows virtual audio driver and installer/signing/distribution workflow, format negotiation, device enumeration, gain and clock handling, and testing CS2 compatibility. The native cyclic backend remains a separate experimental optimization until actual live DMA safety and real latency are demonstrated. **None of these virtual devices, game/chat mixer, native live writes, or CS2 integration is shipped in 0.2.0.** Existing optional legacy bridge diagnostics do not fulfill this requirement.
+- The selected architecture uses Virtual Cables, the upstream signed USB/IP transport, and the built-in Windows USB Audio driver instead of a custom kernel driver. The native cyclic backend remains a separate experimental optimization. These features were not shipped in 0.2.0.
 
 First voice test: close CS2, Mumble and other audio apps; use the low-latency preset with both headsets at low volume, test 120 seconds and send both voice JSON reports. If audio cuts out, retry stable. No reboot required.
 

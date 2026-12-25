@@ -8,10 +8,10 @@ bool pm_endpoint(const Endpoint& ep){return ep.name.find("PowerMix")!=std::strin
 std::unique_ptr<Stream> open_pm_game_loopback(const Endpoint& ep){
     auto s=std::make_unique<Stream>();s->client=client_for(ep,false,AudioCategory_Other);
     s->shared_format=mix_format(s->client.Get());auto* w=s->fmt();
-    if(!bridge_format(w)||w->nSamplesPerSec!=48000)throw std::runtime_error("PowerMix Game must use 48 kHz stereo");
+    if(!bridge_format(w)||w->nSamplesPerSec!=48000)throw std::runtime_error("Virtual Cable 01 must use 48 kHz stereo");
     check(s->client->GetDevicePeriod(&s->default_device,&s->min_device),"Game GetDevicePeriod");
     check(s->client->Initialize(AUDCLNT_SHAREMODE_SHARED,AUDCLNT_STREAMFLAGS_LOOPBACK|AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-        0,0,w,nullptr),"PowerMix Game loopback initialize");
+        0,0,w,nullptr),"Virtual Cable 01 loopback initialize");
     Endpoint capture=ep;capture.capture=true;s->init_services(capture);return s;
 }
 std::unique_ptr<Stream> open_pm_feed(const Endpoint& ep){
@@ -68,9 +68,8 @@ void pm_local_render(Stream& s,BridgeQueue& queue,uint64_t& rendered,float gain,
 }
 }
 std::string virtual_audio_test(const Endpoint& mic,const Endpoint& headphones,const Endpoint& game,const Endpoint& feed,const Endpoint& virtual_mic,int seconds,unsigned gain, LocalRouteControls* controls,VoiceState* voice,void* wake){
-    const bool legacy=game.name.find("PowerMix Game")!=std::string::npos && feed.name.find("PowerMix Mic Feed")!=std::string::npos && virtual_mic.name.find("PowerMix Microphone")!=std::string::npos;
     const bool cables=game.name=="Speakers (Virtual Cable 01)" && feed.name=="Speakers (Virtual Cable 02)" && virtual_mic.name=="Microphone (Virtual Cable 02)";
-    if(!mic.capture || headphones.capture || game.capture || feed.capture || !virtual_mic.capture || pm_endpoint(mic) || pm_endpoint(headphones) || !(legacy || cables) || game.id==feed.id || mic.id==virtual_mic.id || headphones.id==game.id || headphones.id==feed.id || seconds<10 || seconds>600 || gain>100)
+    if(!mic.capture || headphones.capture || game.capture || feed.capture || !virtual_mic.capture || pm_endpoint(mic) || pm_endpoint(headphones) || !cables || game.id==feed.id || mic.id==virtual_mic.id || headphones.id==game.id || headphones.id==feed.id || seconds<10 || seconds>600 || gain>100)
     throw std::runtime_error("Select two physical devices and a supported, distinct virtual route");
     auto mc=survey(mic),hc=survey(headphones);
     auto m=open_exclusive(mic,best_low_format(mc,true,48000),std::max<REFERENCE_TIME>(mc.minimum,30000),false);

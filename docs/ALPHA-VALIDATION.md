@@ -1,6 +1,6 @@
 # PowerMix 0.5.0 Windows validation (not yet performed)
 
-Use a noncritical Windows 10/11 x64 test machine or VM first. The installer is an alpha application package, not itself production code-signed. It downloads a pinned USB/IP vendor package and requires valid Authenticode plus normal kernel code integrity; it does not change Windows security configuration. The first-party driver is excluded.
+Use a noncritical Windows 10/11 x64 test machine or VM first. The installer is an alpha application package, not itself production code-signed. It downloads a pinned USB/IP vendor package and requires valid Authenticode plus normal kernel code integrity; it does not change Windows security configuration. The first-party driver is retired. Private self-signed builds require independent certificate trust; the published alpha remains unsigned.
 
 ## Install and device lifecycle
 1. Install PowerMix and leave the dependency checkbox selected. Confirm vendor setup runs only after successful verification. Reboot when requested. Repeat setup and verify it skips download for the healthy signed controller. Simulate a leftover executable / unhealthy device in an isolated VM and verify repair is not silent. Verify USB/IP driver in Device Manager, check driver provider/signature, and check Windows Security settings remain unchanged. Do not proceed if any unexpected security prompt or kernel signature problem occurs.

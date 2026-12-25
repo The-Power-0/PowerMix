@@ -180,7 +180,7 @@ void advanced(const pm::Endpoint& mic,const pm::Endpoint& headphones,int seconds
 void menu() {
     for(;;) {
         std::cout<<"\n1  Scan audio devices\n2  Test a selected audio device\n3  Listen for LAN benchmark\n"
-                 <<"4  Send LAN benchmark\n5  Analyze stereo acoustic recording\n6  Advanced mic + headphones (exclusive and shared)\n7  Experimental VB-Cable game bridge + mic (optional)\n8  Exclusive latency tuning\n9  Low-level timer audio lab\n10 Kernel Streaming topology + WaveRT probe (recommended)\n11 Scheduling and driver clock lab\n12 Final audio validation lab (experimental)\n13 Local acoustic chirp calibration (optional, audible)\n14 LIVE LAN VOICE (experimental)\n15 PowerMix virtual endpoint routing (driver required, local only)\n0  Exit\n";
+                 <<"4  Send LAN benchmark\n5  Analyze stereo acoustic recording\n6  Advanced mic + headphones (exclusive and shared)\n7  Experimental VB-Cable game bridge + mic (optional)\n8  Exclusive latency tuning\n9  Low-level timer audio lab\n10 Kernel Streaming topology + WaveRT probe (recommended)\n11 Scheduling and driver clock lab\n12 Final audio validation lab (experimental)\n13 Local acoustic chirp calibration (optional, audible)\n14 LIVE LAN VOICE (experimental)\n15 USB/IP virtual endpoint routing (local only)\n0  Exit\n";
         try {
             auto choice=ask(L"Select: ");
             if(choice==L"0")return;
@@ -227,14 +227,12 @@ void menu() {
             }
             else if(choice==L"15"){
                 auto eps=pm::endpoints();list_audio(eps);
-            auto backend=ask(L"Backend [1 Virtual Cables (experimental), 2 PowerMix driver; default 1]: ");
-                if(!backend.empty() && backend!=L"1" && backend!=L"2"){std::cout<<"Invalid backend.\n";continue;}
-                const bool cables=backend!=L"2";
+
                 auto unique=[&](const char* name,bool capture)->const pm::Endpoint* {const pm::Endpoint* found=nullptr;for(const auto& ep:eps)if(ep.name==name && ep.capture==capture){if(found)return nullptr;found=&ep;}return found;};
                 const auto* vc_game=unique("Speakers (Virtual Cable 01)",false);
                 const auto* vc_feed=unique("Speakers (Virtual Cable 02)",false);
                 const auto* vc_mic=unique("Microphone (Virtual Cable 02)",true);
-                if(cables && (!vc_game || !vc_feed || !vc_mic)){
+                if(!vc_game || !vc_feed || !vc_mic){
                     std::cout<<"Virtual Cables 01/02 endpoints missing or ambiguous; restore their original names and retry.\n";
                     bool any_vc=false;
                     for(const auto& ep:eps) if(ep.name.find("Virtual Cable ")!=std::string::npos) any_vc=true;
@@ -244,12 +242,11 @@ void menu() {
                     }
                     continue;
                 }
-                if(!cables){unsigned count=0;for(const auto& ep:eps)if(ep.name.find("PowerMix")!=std::string::npos)++count;if(count<3){std::cout<<"PowerMix driver endpoints not found.\n";continue;}}
                 const auto& mic=select_endpoint(eps,L"Physical headset mic number: ",true);
                 const auto& hp=select_endpoint(eps,L"Physical headphones number: ",false);
-                const auto& game=cables?*vc_game:select_endpoint(eps,L"PowerMix Game playback number: ",false);
-                const auto& feed=cables?*vc_feed:select_endpoint(eps,L"PowerMix Mic Feed playback number (internal): ",false);
-                const auto& vmic=cables?*vc_mic:select_endpoint(eps,L"PowerMix Microphone capture number: ",true);
+                const auto& game=*vc_game;
+                const auto& feed=*vc_feed;
+                const auto& vmic=*vc_mic;
                 auto sec=ask(L"Test seconds [120; max 600]: ");auto gain=ask(L"Game volume percent [20]: ");
             std::cout<<"Set game output to "<<game.name<<" and recording input to "<<vmic.name<<". Never use "<<feed.name<<" as default or game output. Physical devices are opened exclusively; the virtual mic is accessible to apps. Lower volume.\n";
                 if(ask(L"Type ROUTE to begin: ")==L"ROUTE")report("virtual-route",pm::virtual_audio_test(mic,hp,game,feed,vmic,sec.empty()?120:bounded(sec,10,600),gain.empty()?20:unsigned(bounded(gain,0,100))));

@@ -7,7 +7,6 @@
 #include "calibration_math.hpp"
 #include "voice_math.hpp"
 #include "voice_prefs.hpp"
-#include "../driver/route_fifo.hpp"
 #include <iostream>
 #include <random>
 int main() {
@@ -236,12 +235,6 @@ int main() {
         prefs.config.peer=prefs.config.local;require(!pm::voice_valid_preferences(prefs),"same IP rejected");
         prefs.config.peer="8.8.8.8";require(!pm::voice_valid_preferences(prefs),"public IP rejected");
         prefs.config.peer="192.168.1.11";prefs.config.seconds=1;require(!pm::voice_valid_preferences(prefs),"duration bounds");
-        powermix_driver::Fifo<3> gameRoute,micRoute;
-        gameRoute.push({1,-1});gameRoute.push({2,-2});gameRoute.push({3,-3});gameRoute.push({4,-4});
-        require(gameRoute.count==3&&gameRoute.pop().left==2,"driver queue drops oldest");
-        require(micRoute.pop().left==0&&micRoute.count==0,"isolated mic route underflow silence");
-        micRoute.push({32767,32767});require(powermix_driver::mono(micRoute.pop())==32767,"safe mono fold");
-        gameRoute.clear();require(gameRoute.pop().right==0,"route reset removes stale audio");
         std::cout<<"Core tests passed\n"; return 0;
     } catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

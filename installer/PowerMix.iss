@@ -1,4 +1,4 @@
-; PowerMix desktop alpha, Windows x64. Never bundles or installs our unsigned driver.
+; PowerMix desktop alpha, Windows x64. Uses the pinned upstream USB/IP dependency; no first-party driver.
 #define AppVersion "0.5.0"
 #define DriverVersion "0.9.8.1"
 #define DriverFile "USBip-0.9.8.1-x64.exe"

@@ -5,6 +5,11 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      sign_private:
+        description: Sign with the private The-Power-0 test certificate (not publicly trusted)
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -19,12 +24,20 @@ jobs:
         run: cmake --build build --config Release --parallel
       - name: Validate
         run: ctest --test-dir build -C Release --output-on-failure
+      - name: Sign PowerMix application binaries
+        if: github.event_name == 'workflow_dispatch' && inputs.sign_private && github.repository == 'The-Power-0/PowerMix' && github.ref == 'refs/heads/development/mixamp-release'
+        shell: pwsh
+        env:
+          THE_POWER_WINDOWS_SIGNING_PFX_BASE64: ${{ secrets.THE_POWER_WINDOWS_SIGNING_PFX_BASE64 }}
+          THE_POWER_WINDOWS_SIGNING_PFX_PASSWORD: ${{ secrets.THE_POWER_WINDOWS_SIGNING_PFX_PASSWORD }}
+          THE_POWER_WINDOWS_SIGNING_CERT_SHA256: ${{ secrets.THE_POWER_WINDOWS_SIGNING_CERT_SHA256 }}
+        run: ./scripts/Sign-PowerMix.ps1 -Paths build/Release/PowerMix.exe,build/Release/PowerMixLocalUI.exe
       - name: Package portable build
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path dist | Out-Null
           Copy-Item build/Release/PowerMix.exe, build/Release/PowerMixLocalUI.exe, README.md, LICENSE -Destination dist
-          Copy-Item driver, docs -Recurse -Destination dist
+          Copy-Item docs -Recurse -Destination dist
           Get-FileHash dist/PowerMix.exe -Algorithm SHA256 | Format-List | Out-File dist/SHA256.txt
       - uses: actions/upload-artifact@v4
         with:
@@ -44,20 +57,6 @@ jobs:
           path: ui-dist/
           if-no-files-found: error
 
-  driver:
-    runs-on: windows-2022
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@v4
-      - name: Build experimental WaveRT driver (no signing or install)
-        shell: pwsh
-        run: ./driver/build.ps1
-      - uses: actions/upload-artifact@v4
-        if: always() && hashFiles('driver-dist/PowerMixAudio.sys') != ''
-        with:
-          name: PowerMix-v0.3.0-driver-development-x64
-          path: driver-dist/
-          if-no-files-found: error
   virtual-cables-companion:
     uses: ./.github/workflows/virtual-cables-experimental.yml
   experimental-bundle:
@@ -75,7 +74,6 @@ jobs:
       - name: Prepare experimental bundle
         shell: pwsh
         run: |
-            Remove-Item -Recurse -Force bundle/driver
             Set-Content bundle/EXPERIMENTAL.txt 'Experimental only: USBip is separate; routing and dependency lifecycle are not validated.'
       - uses: actions/upload-artifact@v4
         with:
@@ -109,63 +107,20 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed: $LASTEXITCODE" }
           $setup = 'installer-dist/PowerMix-0.5.0-alpha-Setup-x64.exe'
           if (-not (Test-Path $setup)) { throw 'Expected setup output missing' }
-          Get-FileHash $setup -Algorithm SHA256 | Format-List | Out-File installer-dist/SHA256.txt
+      - name: Sign PowerMix installer
+        if: github.event_name == 'workflow_dispatch' && inputs.sign_private && github.repository == 'The-Power-0/PowerMix' && github.ref == 'refs/heads/development/mixamp-release'
+        shell: pwsh
+        env:
+          THE_POWER_WINDOWS_SIGNING_PFX_BASE64: ${{ secrets.THE_POWER_WINDOWS_SIGNING_PFX_BASE64 }}
+          THE_POWER_WINDOWS_SIGNING_PFX_PASSWORD: ${{ secrets.THE_POWER_WINDOWS_SIGNING_PFX_PASSWORD }}
+          THE_POWER_WINDOWS_SIGNING_CERT_SHA256: ${{ secrets.THE_POWER_WINDOWS_SIGNING_CERT_SHA256 }}
+        run: ./scripts/Sign-PowerMix.ps1 -Paths installer-dist/PowerMix-0.5.0-alpha-Setup-x64.exe -PublicCertificate installer-dist/The-Power-0-Windows.cer
+      - name: Hash final installer
+        shell: pwsh
+        run: Get-FileHash installer-dist/PowerMix-0.5.0-alpha-Setup-x64.exe -Algorithm SHA256 | Format-List | Out-File installer-dist/SHA256.txt
       - uses: actions/upload-artifact@v4
         with:
           name: PowerMix-v0.5.0-alpha-installer-x64
           path: installer-dist/
           if-no-files-found: error
 
-  publish-alpha:
-    if: github.event_name == 'push' && github.repository == 'The-Power-0/PowerMix' && github.ref == 'refs/heads/development/mixamp-release' && contains(github.event.head_commit.message, '[publish-alpha]')
-    needs: [build, driver, virtual-cables-companion, experimental-bundle, installer]
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
-      actions: read
-    concurrency:
-      group: powermix-0.5.0-alpha-release
-      cancel-in-progress: false
-    env:
-      GH_TOKEN: ${{ github.token }}
-      REPO: ${{ github.repository }}
-      TAG: v0.5.0-alpha
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: PowerMix-v0.5.0-alpha-installer-x64
-          path: release
-      - name: Verify installer checksum and publish prerelease
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd release
-          python3 - <<'PY'
-          import hashlib, pathlib, re
-          exe = pathlib.Path("PowerMix-0.5.0-alpha-Setup-x64.exe")
-          check = pathlib.Path("SHA256.txt").read_bytes()
-          s = check.decode("utf-16") if check[:2] in (b"\xff\xfe", b"\xfe\xff") else check.decode("utf-8-sig")
-          expected = re.search(r"(?im)^\s*Hash\s*:\s*([0-9a-f]{64})\s*$", s)
-          actual = hashlib.sha256(exe.read_bytes()).hexdigest()
-          if not expected or expected.group(1).lower() != actual:
-              raise SystemExit("Installer checksum mismatch")
-          pathlib.Path("SHA256.txt").write_text(f"{actual}  {exe.name}\n", encoding="ascii")
-          PY
-          sha256sum -c SHA256.txt
-          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
-            echo "Release already exists; refusing overwrite."
-            exit 1
-          fi
-          cat > notes.md <<'EOF'
-          ## PowerMix 0.5.0 alpha — Windows x64
-          Experimental native desktop mixer with game audio, LAN voice and virtual microphone routing. Not a production-qualified release.
-
-          Download the setup executable and optionally verify SHA256.txt. The PowerMix application installer itself is not production code-signed. Setup downloads the pinned USB/IP 0.9.8.1 vendor installer only when necessary and verifies the exact hash and Windows Authenticode trust before execution. It preserves healthy signed existing USB/IP installations, asks before repairing incomplete installations, and requests a reboot after installing the dependency. No security settings are altered. The experimental unsigned first-party WaveRT driver is excluded.
-
-          Use a noncritical Windows 10/11 x64 PC or VM first. After setup, open PowerMix, choose Prepare virtual audio, approve the companion UAC prompt, and select the appropriate physical and virtual endpoints.
-
-          Windows compilation, automated tests, installer packaging and upstream signature preflight passed. Actual Windows installation, dependency skip/repair behavior, CS2 microphone isolation, acoustic latency and sustained two-PC performance remain unverified. LAN voice is plaintext on trusted private networks only; never port-forward it.
-          EOF
-          printf '\n[Validation checklist](https://github.com/%s/blob/%s/docs/ALPHA-VALIDATION.md) · [CI build](https://github.com/%s/actions/runs/%s)\n' "$REPO" "$GITHUB_SHA" "$REPO" "$GITHUB_RUN_ID" >> notes.md
-          gh release create "$TAG" PowerMix-0.5.0-alpha-Setup-x64.exe SHA256.txt --repo "$REPO" --target "$GITHUB_SHA" --title "PowerMix 0.5.0 Alpha" --prerelease --notes-file notes.md
