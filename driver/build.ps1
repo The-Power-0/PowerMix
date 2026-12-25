@@ -39,7 +39,8 @@ $stamp = Join-Path $bin 'x86/stampinf.exe'
 Exec { & $stamp -d '12/25/2026' -a amd64 -v '0.3.0.0' -k '1.15' -x -f "$dest/PowerMixAudio.inf" }
 # Avoid MSBuild's runner-specific InfVerif.dll load issue by invoking the
 # WDK's own validation executable. No bypass of INF validation on success.
-$verif = Get-ChildItem $bin -Recurse -Filter InfVerif.exe | Where-Object { $_.Directory.Name -in @('x86','x64') } | Sort-Object { if ($_.Directory.Name -eq 'x64') {0} else {1} } | Select-Object -First 1
+$toolsDir = "${env:ProgramFiles(x86)}/Windows Kits/10/Tools"
+$verif = Get-ChildItem $toolsDir,$bin -ErrorAction SilentlyContinue -Recurse -Filter InfVerif.exe | Where-Object { $_.Directory.Name -in @('x86','x64') } | Sort-Object { if ($_.Directory.Name -eq 'x64') {0} else {1} } | Select-Object -First 1
 if (!$verif) { throw "WDK InfVerif executable not installed (compiled .sys is development-only)" }
 Exec { & $verif.FullName /w "$dest/PowerMixAudio.inf" }
 $cat = Get-ChildItem $bin -Recurse -Filter Inf2Cat.exe | Where-Object { $_.Directory.Name -in @('x86','x64') } | Select-Object -First 1
