@@ -48,4 +48,25 @@ jobs:
           if-no-files-found: error
   virtual-cables-companion:
     uses: ./.github/workflows/virtual-cables-experimental.yml
-    
+  experimental-bundle:
+    needs: [build, virtual-cables-companion]
+    runs-on: windows-2022
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: PowerMix-v0.3.0-windows-x64
+          path: bundle
+      - uses: actions/download-artifact@v4
+        with:
+          name: virtual-cables-companion-experimental
+          path: bundle/virtual-cables
+      - name: Prepare experimental bundle
+        shell: pwsh
+        run: |
+            Remove-Item -Recurse -Force bundle/driver
+            Set-Content bundle/EXPERIMENTAL.txt 'Experimental only: USBip is separate; routing and dependency lifecycle are not validated.'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PowerMix-virtual-cables-experimental
+          path: bundle/
+          if-no-files-found: error
