@@ -3,7 +3,7 @@
 #include <conio.h>
 namespace pm {
 namespace {
-bool pm_endpoint(const Endpoint& ep){return ep.name.find("PowerMix")!=std::string::npos;}
+bool pm_endpoint(const Endpoint& ep){return ep.name.find("PowerMix")!=std::string::npos || ep.name.find("Virtual Cable")!=std::string::npos;}
 std::unique_ptr<Stream> open_pm_game_loopback(const Endpoint& ep){
     auto s=std::make_unique<Stream>();s->client=client_for(ep,false,AudioCategory_GameMedia);
     s->shared_format=mix_format(s->client.Get());auto* w=s->fmt();
@@ -53,21 +53,20 @@ void pm_local_render(Stream& s,BridgeQueue& queue,uint64_t& rendered,float gain,
 }
 }
 std::string virtual_audio_test(const Endpoint& mic,const Endpoint& headphones,const Endpoint& game,const Endpoint& feed,const Endpoint& virtual_mic,int seconds,unsigned gain){
-    if(!mic.capture||headphones.capture||game.capture||feed.capture||!virtual_mic.capture||pm_endpoint(mic)||pm_endpoint(headphones)||
-        game.name.find("PowerMix Game")==std::string::npos||feed.name.find("PowerMix Mic Feed")==std::string::npos||
-        virtual_mic.name.find("PowerMix Microphone")==std::string::npos||game.id==feed.id||
-        mic.id==virtual_mic.id||headphones.id==game.id||headphones.id==feed.id||seconds<10||seconds>600||gain>100)
-        throw std::runtime_error("Select two physical and three distinct PowerMix endpoints");
+    const bool legacy=game.name.find("PowerMix Game")!=std::string::npos && feed.name.find("PowerMix Mic Feed")!=std::string::npos && virtual_mic.name.find("PowerMix Microphone")!=std::string::npos;
+    const bool cables=game.name=="Speakers (Virtual Cable 01)" && feed.name=="Speakers (Virtual Cable 02)" && virtual_mic.name=="Microphone (Virtual Cable 02)";
+    if(!mic.capture || headphones.capture || game.capture || feed.capture || !virtual_mic.capture || pm_endpoint(mic) || pm_endpoint(headphones) || !(legacy || cables) || game.id==feed.id || mic.id==virtual_mic.id || headphones.id==game.id || headphones.id==feed.id || seconds<10 || seconds>600 || gain>100)
+    throw std::runtime_error("Select two physical devices and a supported, distinct virtual route");
     auto mc=survey(mic),hc=survey(headphones);
     auto m=open_exclusive(mic,best_low_format(mc,true,48000),std::max<REFERENCE_TIME>(mc.minimum,30000),false);
     auto hp=open_exclusive(headphones,best_low_format(hc,false,48000),std::max<REFERENCE_TIME>(hc.minimum,50000),true);
     auto game_in=open_pm_game_loopback(game);auto mic_out=open_pm_feed(feed);
     auto check_mic=open_shared(virtual_mic,false,AudioCategory_Communications);
     if(m->fmt()->nSamplesPerSec!=48000||m->fmt()->nChannels<1||m->fmt()->nChannels>2||
-        (!pcm_format(m->fmt())&&!floating_format(m->fmt()))||!bridge_format(hp->fmt())||hp->fmt()->nSamplesPerSec!=48000||
-        check_mic->fmt()->nSamplesPerSec!=48000||check_mic->fmt()->nChannels!=1||
+        (!pcm_format(m->fmt()) && !floating_format(m->fmt())) || !bridge_format(hp->fmt()) || hp->fmt()->nSamplesPerSec!=48000 ||
+        check_mic->fmt()->nSamplesPerSec!=48000 || (check_mic->fmt()->nChannels!=1 && check_mic->fmt()->nChannels!=2) ||
         (!pcm_format(check_mic->fmt())&&!floating_format(check_mic->fmt())))
-        throw std::runtime_error("Virtual route requires 48 kHz physical devices and virtual mono microphone");
+        throw std::runtime_error("Virtual route requires 48 kHz physical devices and a mono or stereo virtual microphone");
     BridgeQueue game_queue(1920),mic_queue(1920);
     Mmcss priority;voice_high_priority(priority);
     // Each route has independent buffers. No microphone monitoring, game-to-mic or network.
@@ -75,7 +74,7 @@ std::string virtual_audio_test(const Endpoint& mic,const Endpoint& headphones,co
     HANDLE handles[]={hp->event.h,mic_out->event.h,game_in->event.h,m->event.h,check_mic->event.h};
     uint64_t game_frames=0,mic_frames=0,hp_frames=0,feed_frames=0,game_discont=0,mic_discont=0,monitor_frames=0,monitor_signal=0;
     auto end=Clock::now()+std::chrono::seconds(seconds);bool muted=false;
-    std::cout<<"Routing game to physical headphones and physical mic to PowerMix Microphone. Q stops, M mutes mic. No LAN.\n"<<std::flush;
+    std::cout<<"Routing game to physical headphones and physical mic to "<<virtual_mic.name<<". Q stops, M mutes mic. No LAN.\n"<<std::flush;
     while(Clock::now()<end){
         if(_kbhit()){auto k=_getch();if(k=='q'||k=='Q')break;if(k=='m'||k=='M'){muted=!muted;mic_queue.read=mic_queue.count=0;std::cout<<(muted?"Mic muted\n":"Mic live\n");}}
         auto wait=WaitForMultipleObjects(5,handles,FALSE,100);
