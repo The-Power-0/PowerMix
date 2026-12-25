@@ -2,7 +2,21 @@
 
 **Native Windows audio control and ultra-low-latency LAN voice — without additional hardware.**
 
-## v0.1.7 — Legacy WaveRT compatibility lab (experimental)
+## v0.1.8 — Mapped position register lab (experimental)
+
+In v0.1.7 the Lenovo capture stream produced 1,874 notifications (99.95% of the expected count) and 4,044 byte-cursor samples. Six conservative sampling-gap violations blocked verification, despite 99.54% observed byte progression. All stopped playback pin opens and the active render pin open failed with resource error 1450; no new playback initialization result was obtained. The isolated WASAPI fallback verified a functional 3 ms capture / 5 ms playback pair, not a strict or acoustic latency result.
+
+- Option 12 starts with independent render RUN trials, then capture and simultaneous trials. The repeated stopped allocation sweep is omitted; use option 10 if you specifically need it. Each active worker still discovers the anchored host pin independently.
+- Request KSPROPERTY_RTAUDIO_POSITIONREGISTER once on a newly opened pin. Validate width (32 or native 64 bits), alignment, range, non-overlap with PCM, readability, register accuracy and a paused read before activation. The MSVC read is guarded by structured exception handling. Never write the register or read the capture ring; if initial validation fails, use KSPROPERTY_AUDIO_POSITION as in v0.1.7.
+- Mapped reads occur at intervals of one-eighth the actual ring duration, capped at 0.25 ms. For trials up to 10 seconds with high MMCSS, a bounded spin-poll experiment avoids timer wakeup jitter and can consume roughly one logical processor per stream; otherwise use the high-resolution timer. Diagnostic only, not intended for use during gaming. Report CPU usage, sample timing, source, wrapping progress and DMA event ratio. Notification timing is observed at the polling cadence in spin mode, not an exact interrupt timestamp.
+- A failed active mapped read aborts the trial rather than joining incompatible traces. Keep the previous wrap ambiguity and real-time grading; never infer missing laps or promote a stopped allocation to a verified stream.
+- A resource-busy pin-create error triggers one retry after a 750 ms delay on a reopened filter. No global service restarts, driver resets or system setting changes. Worker failure stops further direct RUN trials.
+
+**Retest:** reboot the Lenovo, close other audio apps, choose option 12, physical Realtek microphone/headphones, 5 seconds, RUN. Send the PowerMix-report-wavert JSON. Keep headphone volume low. Driver faults can affect Windows itself even with worker isolation.
+
+Driver interface reference: [WaveRT mapped position register](https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/ksproperty-rtaudio-positionregister), [register metadata](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ksmedia/ns-ksmedia-ksrtaudio_hwregister). No new driver, virtual cable or real voice/game routing.
+
+## v0.1.7 — Legacy WaveRT compatibility lab (historical)
 
 On the Lenovo, v0.1.6 resolved both physical host pins, allocated 0.667 ms notification rings in STOP, and ran a 5.333 ms microphone ring for five seconds with 1,872 notifications. The driver did not expose the capture packet/count properties. Playback accepted packet zero in PAUSE but rejected packet one before RUN. No active sub-ms or duplex result was verified.
 
@@ -202,6 +216,7 @@ The portable core tests also compile on Linux (the application requires Windows)
 | 0.1.0 | Latency Lab, device discovery, shared-mode tests, LAN diagnostics |
 | 0.1.1 | Advanced exclusive and paired tests, experimental VB-Cable bridge |
 | 0.1.2 | Fine exclusive-period tuning, clock progression and synthetic CPU verification |
+| 0.1.8 | Validated mapped position register, bounded polling and render-first trials |
 | 0.1.7 | Legacy cursor progression verification and deferred playback priming |
 | 0.1.6 | Active isolated WaveRT notification streaming, engine role resolution and diagnostic fallback |
 | 0.1.5 | Isolated scheduling worker recovery, incremental journal and adapter physical-link resolution |

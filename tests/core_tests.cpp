@@ -67,6 +67,17 @@ int main() {
         require(pm::sane_packet_delta(3,16,.001,48000),"plausible packet advance");
         require(pm::realtime_packet_progress(pm::packet_progress(15000,16,48000,5)),"sub-ms packet realtime progress");
         require(!pm::realtime_packet_progress(pm::packet_progress(5000,16,48000,5)),"stalled/slow packets rejected");
+        require(pm::position_register_range(0x1000,32,0x2000,256),"aligned separate 32-bit register");
+        require(pm::position_register_range(0x1000,64,0x2000,256),"aligned separate 64-bit register");
+        require(!pm::position_register_range(0x1001,32,0x2000,256),"unaligned register");
+        require(!pm::position_register_range(0x1000,16,0x2000,256),"unsupported register width");
+        require(!pm::position_register_range(0x2010,32,0x2000,256),"register overlaps PCM ring");
+        require(!pm::position_register_range(UINTPTR_MAX-3,32,0x2000,256),"register range overflow");
+        require(!pm::position_register_range(0x1000,32,UINTPTR_MAX-3,256),"PCM ring range overflow");
+        require(!pm::position_register_range(0x1000,32,0,256),"missing PCM mapping");
+        require(pm::position_register_accuracy(4,128)&&!pm::position_register_accuracy(64,128),"position update bound");
+        require(std::abs(pm::mapped_poll_interval(128,192000)-1.0/12000.0)<1e-9,"sub-ms mapped polling interval");
+        require(pm::mapped_poll_interval(2048,384000)==.00025,"large ring mapped polling cap");
         pm::CursorProgress cursor{1024,192000};
         for(unsigned i=0;i<=10000;i++){
             uint64_t offset=(uint64_t(i)*96)%1024;

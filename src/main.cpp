@@ -22,12 +22,12 @@ void banner(){
     HANDLE h=GetStdHandle(STD_OUTPUT_HANDLE);CONSOLE_SCREEN_BUFFER_INFO c{};
     bool console=GetConsoleScreenBufferInfo(h,&c)!=0;
     if(console)SetConsoleTextAttribute(h,FOREGROUND_RED|FOREGROUND_INTENSITY);
-    std::cout<<"POWERMIX  |  NATIVE AUDIO LAB  v0.1.7\n";
+    std::cout<<"POWERMIX  |  NATIVE AUDIO LAB  v0.1.8\n";
     if(console)SetConsoleTextAttribute(h,c.wAttributes);
     std::cout<<"Measure first. Optimize second.\n\n";
 }
 void help(){
-    std::cout<<"PowerMix 0.1.7 - native Windows audio and LAN diagnostics\n"
+    std::cout<<"PowerMix 0.1.8 - native Windows audio and LAN diagnostics\n"
              <<"  PowerMix.exe                 Interactive diagnostic menu\n"
              <<"  PowerMix.exe --scan          Query all active audio endpoints (no streams)\n"
              <<"  PowerMix.exe --probe INDEX [SECONDS]  Run explicit four-mode audio benchmark\n"
@@ -87,7 +87,7 @@ void report(const std::string& kind,const std::string& data) {
     auto sub=std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count()%1000;
     std::ostringstream name;name<<"PowerMix-report-"<<kind<<"-"<<std::put_time(&utc,"%Y%m%dT%H%M%S")<<"-"<<sub<<"Z.json";
     std::ostringstream date;date<<std::put_time(&utc,"%Y-%m-%dT%H:%M:%SZ");
-    auto json=pretty("{\"version\":\"0.1.7\",\"kind\":"+pm::q(kind)+",\"utc\":"+pm::q(date.str())+",\"result\":"+data+"}");
+    auto json=pretty("{\"version\":\"0.1.8\",\"kind\":"+pm::q(kind)+",\"utc\":"+pm::q(date.str())+",\"result\":"+data+"}");
     std::cout<<json<<"\n";
     std::ofstream out(name.str(),std::ios::binary);
     if(!out)throw std::runtime_error("Unable to write report in current folder");
@@ -127,7 +127,7 @@ void advanced(const pm::Endpoint& mic,const pm::Endpoint& headphones,int seconds
 void menu() {
     for(;;) {
         std::cout<<"\n1  Scan audio devices\n2  Test a selected audio device\n3  Listen for LAN benchmark\n"
-                 <<"4  Send LAN benchmark\n5  Analyze stereo acoustic recording\n6  Advanced mic + headphones (exclusive and shared)\n7  Experimental VB-Cable game bridge + mic (optional)\n8  Exclusive latency tuning\n9  Low-level timer audio lab\n10 Kernel Streaming topology + WaveRT probe (recommended)\n11 Scheduling and driver clock lab\n12 Legacy-compatible direct WaveRT lab (experimental)\n0  Exit\n";
+                 <<"4  Send LAN benchmark\n5  Analyze stereo acoustic recording\n6  Advanced mic + headphones (exclusive and shared)\n7  Experimental VB-Cable game bridge + mic (optional)\n8  Exclusive latency tuning\n9  Low-level timer audio lab\n10 Kernel Streaming topology + WaveRT probe (recommended)\n11 Scheduling and driver clock lab\n12 Mapped-register WaveRT lab (experimental)\n0  Exit\n";
         try {
             auto choice=ask(L"Select: ");
             if(choice==L"0")return;
@@ -186,8 +186,8 @@ void menu() {
                 }else if(choice==L"12"){
                     auto seconds=ask(L"Seconds per active buffer test [5]: ");
                     std::cout<<"Experimental native WaveRT RUN. Close CS2, Mumble and other audio apps. Lower headphone volume.\n"
-                        <<"Capture packet metadata is inspected; PCM playback is zero-filled. No microphone audio is read, saved or monitored.\n"
-                        <<"A driver fault could still affect Windows itself despite separate worker processes.\n";
+                        <<"Validated driver-mapped position registers may be read. Capture PCM is never read or saved; playback is zero-filled.\n"
+                        <<"Short tests may use one logical CPU per stream for high-frequency polling. A driver fault could still affect Windows despite isolated workers.\n";
                     if(ask(L"Type RUN to proceed: ")==L"RUN")
                         report("wavert",pm::wavert_supervised(mic,hp,seconds.empty()?5:bounded(seconds,3,30)));
                 }else if(choice==L"11"){

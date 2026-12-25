@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.8 — Mapped WaveRT position register lab
+
+- Validate and read the per-pin, driver-mapped hardware position register, with guarded read-only access, bounded offset/width/alignment/accuracy checks, and IOCTL fallback before RUN.
+- Short diagnostics use bounded high-frequency polling to avoid timer-induced cursor observation gaps; report CPU usage and the true verification source. Retain strict missed-wrap rejection.
+- Test render first without the repeated stopped allocation survey. Add one bounded resource-busy pin reopen/retry; never restart services or disable devices.
+- Keep isolated workers, silence-only playback, no captured sample access, progressive smaller sizes and WASAPI fallback.
+- Add register range/overlap/accuracy and poll interval unit tests.
+
 ## 0.1.7 — Legacy WaveRT compatibility
 
 - Independently verify bounded modulo byte cursor progression with high-resolution polling between DMA notifications when newer packet properties are unsupported.

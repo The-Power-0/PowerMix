@@ -588,7 +588,7 @@ static std::string ks_impl(const Endpoint& mic,const Endpoint& hp,bool allocate,
          <<",\"overlap_seconds\":"<<number(overlap)<<",\"functional\":"<<(verified?"true":"false")<<",\"strict\":"<<(strict?"true":"false")<<"}";
     }
     o<<",\"note\":"<<q(active_capture>0||active_render>0?
-        "WaveRT RUN experiment: capture packet metadata only, PCM zero playback, no microphone playback, no stored samples or mapped register dereference. Position and packets are hardware-driver observations, not acoustic latency.":
+        "WaveRT RUN experiment: capture packet metadata only, PCM zero playback, no microphone playback, no stored samples. Validated driver-mapped position register read-only or IOCTL fallback. Position and packets are hardware-driver observations, not acoustic latency.":
         "Directional KS topology and exact adapter physical-link resolution; read-only inventory or stopped-pin allocation. Ambiguous routes are skipped.")<<"}";
     return o.str();
 }

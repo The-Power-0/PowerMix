@@ -3,6 +3,7 @@
 #include <cmath>
 #include <limits>
 #include <algorithm>
+#include <cstddef>
 namespace pm {
 inline bool valid_notification_ring(unsigned bytes,unsigned align,unsigned requested_bytes,unsigned limit_bytes){
     return align&&bytes>=requested_bytes&&bytes<=limit_bytes&&bytes%(align*2u)==0&&bytes/(align*2u)>0;
@@ -18,6 +19,19 @@ inline double packet_progress(uint64_t packets,unsigned frames_per_packet,unsign
     return double(packets)*frames_per_packet/(double(rate)*seconds);
 }
 inline bool realtime_packet_progress(double ratio){return std::isfinite(ratio)&&ratio>=.99&&ratio<=1.01;}
+// Only an aligned, driver-returned register wholly outside the PCM ring
+// is eligible for mapping validation. All range arithmetic is checked first.
+inline bool position_register_range(uintptr_t address,unsigned width,uintptr_t ring_address,std::size_t ring_bytes){
+    if((width!=32&&width!=64)||!address||!ring_address||!ring_bytes)return false;
+    const std::size_t bytes=width/8;
+    if(address%bytes||address>std::numeric_limits<uintptr_t>::max()-bytes||
+        ring_address>std::numeric_limits<uintptr_t>::max()-ring_bytes)return false;
+    return address+bytes<=ring_address||ring_address+ring_bytes<=address;
+}
+inline bool position_register_accuracy(unsigned accuracy,unsigned ring){return ring>0&&accuracy<=ring/4;}
+inline double mapped_poll_interval(unsigned ring,unsigned byte_rate){
+    return ring&&byte_rate?std::min(.00025,double(ring)/byte_rate/8.0):0.0;
+}
 // Positions are buffer-relative for looped streaming. Polling must not
 // infer a lap from elapsed time: an overdue or implausible sample invalidates
 // the full trace. Times bound the IOCTL (not just its completion timestamp).

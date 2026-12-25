@@ -84,6 +84,44 @@ bool safe_silence_mapping(void* address,size_t bytes){
     }
     return true;
 }
+// Never dereference a user-supplied address or a PCM mapping. The driver
+// owns the register mapping for this pin's lifetime; query it only once.
+bool safe_register_mapping(const KSRTAUDIO_HWREGISTER& reg,const KSRTAUDIO_BUFFER& ring){
+    auto address=reinterpret_cast<uintptr_t>(reg.Register);
+    if(!position_register_range(address,reg.Width,reinterpret_cast<uintptr_t>(ring.BufferAddress),ring.ActualBufferSize)||
+        !position_register_accuracy(reg.Accuracy,ring.ActualBufferSize))return false;
+    if(reg.Width==64&&sizeof(void*)!=8)return false;
+    MEMORY_BASIC_INFORMATION info{};
+    if(VirtualQuery(reg.Register,&info,sizeof(info))!=sizeof(info)||info.State!=MEM_COMMIT||
+       (info.Protect&PAGE_GUARD))return false;
+    auto protection=info.Protect&0xffu;
+    if(protection!=PAGE_READONLY&&protection!=PAGE_READWRITE&&protection!=PAGE_WRITECOPY)return false;
+    auto base=reinterpret_cast<uintptr_t>(info.BaseAddress);
+    return address>=base&&info.RegionSize>=reg.Width/8&&address-base<=info.RegionSize-reg.Width/8;
+}
+// Small leaf function: no C++ objects that need unwinding in the SEH scope.
+// Never write the register, and never use an atomic read-modify-write on MMIO.
+bool read_position_register(const KSRTAUDIO_HWREGISTER& reg,uint64_t& value){
+#if defined(_MSC_VER)
+    __try{
+        MemoryBarrier();
+        if(reg.Width==32)value=*static_cast<volatile const uint32_t*>(reg.Register);
+        else if(reg.Width==64&&sizeof(void*)==8)value=*static_cast<volatile const uint64_t*>(reg.Register);
+        else return false;
+        MemoryBarrier();
+        return true;
+    }__except(EXCEPTION_EXECUTE_HANDLER){return false;}
+#else
+    // On builds without structured exception handling keep the IOCTL path.
+    (void)reg;(void)value;return false;
+#endif
+}
+uint64_t thread_cpu_ticks(){
+    FILETIME created{},exited{},kernel{},user{};
+    if(!GetThreadTimes(GetCurrentThread(),&created,&exited,&kernel,&user))return 0;
+    auto ticks=[](FILETIME t){return (uint64_t(t.dwHighDateTime)<<32)|t.dwLowDateTime;};
+    return ticks(kernel)+ticks(user);
+}
 struct PacketMonitor {
     bool seen=false;uint32_t last=0;uint64_t progressed=0,skipped=0,repeated=0,invalid=0,samples=0;
     RtClock::time_point first{},previous{};
@@ -124,7 +162,20 @@ ActiveResult active_trial(const Filter& filter,const CandidatePin& p,unsigned re
         unsigned bits=p.capture?32u:16u;
         auto request=pin_request(p,bits);auto& w=request.wave.Format;
         auto error=make_pin(s.filter.h,request,p.capture,s.pin);
-        if(error||!s.pin.valid())return finish("pin_create",error);
+        o<<",\"pin_create_initial_error\":"<<error;
+        // Retry a resource-busy failure once on a freshly reopened filter.
+        // No audio service restart, endpoint disablement, or driver changes.
+        bool retry=error==ERROR_NO_SYSTEM_RESOURCES||error==ERROR_BUSY||error==ERROR_SHARING_VIOLATION;
+        o<<",\"pin_create_resource_retry\":"<<(retry?"true":"false");
+        if(retry){
+            s.cleanup();CloseHandle(s.filter.h);s.filter.h=INVALID_HANDLE_VALUE;
+            std::this_thread::sleep_for(std::chrono::milliseconds(750));
+            s.filter.h=CreateFileW(filter.path.c_str(),GENERIC_READ|GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_EXISTING,FILE_FLAG_OVERLAPPED,nullptr);
+            if(!s.filter.valid())return finish("filter_reopen",GetLastError());
+            error=make_pin(s.filter.h,request,p.capture,s.pin);
+            o<<",\"pin_create_retry_error\":"<<error;
+        }
+        if(error||!s.pin.valid())return finish("pin_create",error?error:ERROR_INVALID_HANDLE);
         KSSTATE initial{};
         auto r=s.io.get(s.pin.h,KSPROPSETID_Connection,KSPROPERTY_CONNECTION_STATE,initial);
         if(!r.ok||r.bytes<sizeof(initial)||initial!=KSSTATE_STOP)return finish("confirm_stop",r.error?r.error:ERROR_INVALID_STATE);
@@ -151,10 +202,22 @@ ActiveResult active_trial(const Filter& filter,const CandidatePin& p,unsigned re
             // write into a live DMA region or read any captured audio.
             std::memset(ring.BufferAddress,0,ring.ActualBufferSize);MemoryBarrier();
         }
+        KSRTAUDIO_HWREGISTER_PROPERTY rp{};rp.Property=prop(KSPROPSETID_RtAudio,KSPROPERTY_RTAUDIO_POSITIONREGISTER);
+        KSRTAUDIO_HWREGISTER reg{};auto rr=s.io.call(s.pin.h,&rp,sizeof(rp),&reg,sizeof(reg));
+        bool mapped_valid=rr.ok&&rr.bytes>=sizeof(reg)&&safe_register_mapping(reg,ring);
+        o<<",\"position_register_query_error\":"<<rr.error
+         <<",\"position_register_width_bits\":"<<reg.Width
+         <<",\"position_register_accuracy_bytes\":"<<reg.Accuracy
+         <<",\"position_register_mapping_valid\":"<<(mapped_valid?"true":"false");
         r=s.register_event(true);if(!r.ok)return finish("register_dma_event",r.error);
         for(KSSTATE next:{KSSTATE_ACQUIRE,KSSTATE_PAUSE}){
             r=s.transition(next);if(!r.ok)return finish(next==KSSTATE_ACQUIRE?"acquire":"pause",r.error);
         }
+        uint64_t paused_register=0;
+        // Read once in PAUSE, before RUN, to reject obviously malformed values.
+        bool use_mapped=mapped_valid&&read_position_register(reg,paused_register)&&paused_register<=ring.ActualBufferSize;
+        o<<",\"position_register_preflight_pass\":"<<(use_mapped?"true":"false");
+        if(use_mapped)o<<",\"position_register_paused_bytes\":"<<paused_register;
         bool packet_write=false;
         auto write=[&](ULONG packet){
             KSRTAUDIO_SETWRITEPACKET_INFO data{};data.PacketNumber=packet;
@@ -177,18 +240,27 @@ ActiveResult active_trial(const Filter& filter,const CandidatePin& p,unsigned re
         // One-shot high-resolution timer supplies cursor observations even
         // between notifications. No global timer resolution or priority changes.
         KsHandle timer{CreateWaitableTimerExW(nullptr,nullptr,0x00000002,TIMER_ALL_ACCESS)};
-        const double poll_seconds=std::min(.001,double(ring.ActualBufferSize)/w.nAvgBytesPerSec/8.0);
+        // Bounded diagnostic polling only, never a production audio path.
+        // On short mapped-register trials, spin between scheduled observations
+        // rather than letting the OS timer wakeup dominate a sub-ms ring.
+        const bool mapped_spin=use_mapped&&priority.high&&seconds<=10;
+        const double poll_seconds=use_mapped?mapped_poll_interval(ring.ActualBufferSize,w.nAvgBytesPerSec):
+            std::min(.001,double(ring.ActualBufferSize)/w.nAvgBytesPerSec/8.0);
+        const auto poll_interval=std::chrono::duration_cast<RtClock::duration>(std::chrono::duration<double>(poll_seconds));
         auto arm_poll=[&](){
             LARGE_INTEGER due{};due.QuadPart=-std::max<LONGLONG>(1,static_cast<LONGLONG>(poll_seconds*10000000.0));
             return timer.valid()&&SetWaitableTimer(timer.h,&due,0,nullptr,nullptr,FALSE)!=FALSE;
         };
-        bool timer_ok=timer.valid();
+        bool timer_ok=!mapped_spin&&timer.valid();
         o<<",\"high_resolution_cursor_timer\":"<<(timer_ok?"true":"false")
-         <<",\"cursor_poll_target_ms\":"<<number(poll_seconds*1000.0);
+         <<",\"cursor_poll_target_ms\":"<<number(poll_seconds*1000.0)
+         <<",\"cursor_source\":"<<q(use_mapped?"mapped_position_register":"audio_position_ioctl")
+         <<",\"bounded_spin_polling\":"<<(mapped_spin?"true":"false");
         ResetEvent(s.notification.h);
         auto run_begin=RtClock::now();
         r=s.transition(KSSTATE_RUN);if(!r.ok)return finish("run",r.error);
         result.started=true;result.start=RtClock::now();
+        const auto cpu_start=thread_cpu_ticks();
         auto previous=result.start,last_event=result.start;
         uint64_t events=0,wait_timeouts=0,read_errors=0,write_errors=0,count_errors=0,position_errors=0,read_backlog=0,timestamp_errors=0;
         uint64_t presentation_samples=0,presentation_regressions=0;
@@ -204,6 +276,13 @@ ActiveResult active_trial(const Filter& filter,const CandidatePin& p,unsigned re
         auto time_since_run=[&](RtClock::time_point t){return std::chrono::duration<double>(t-result.start).count();};
         auto sample_cursor=[&](){
             if(!position_supported)return;
+            if(use_mapped){
+                uint64_t value=0;auto begin=RtClock::now();
+                bool ok=read_position_register(reg,value);auto end=RtClock::now();
+                if(ok&&value<=ring.ActualBufferSize){cursor.add(value,time_since_run(begin),time_since_run(end));}
+                else{++position_errors;last_position_error=ok?ERROR_INVALID_DATA:ERROR_READ_FAULT;position_supported=false;}
+                return;
+            }
             KSAUDIO_POSITION pos{};
             auto begin=RtClock::now();
             auto cr=s.io.get(s.pin.h,KSPROPSETID_Audio,KSPROPERTY_AUDIO_POSITION,pos);
@@ -233,6 +312,7 @@ ActiveResult active_trial(const Filter& filter,const CandidatePin& p,unsigned re
         if(!initial_count&&packet_write){
             sample_cursor();
             render_cursor_anchor=cursor.observable()&&cursor.first_offset<packet_bytes&&
+                (!use_mapped||paused_register==0||paused_register==ring.ActualBufferSize)&&
                 std::chrono::duration<double>(RtClock::now()-run_begin).count()*w.nAvgBytesPerSec<packet_bytes;
         }
         const char* render_failure="none";
@@ -257,11 +337,23 @@ ActiveResult active_trial(const Filter& filter,const CandidatePin& p,unsigned re
         if(!cursor.seen)sample_cursor();
         if(timer_ok)timer_ok=arm_poll();
         auto next_presentation=result.start;
-        while(!write_errors&&RtClock::now()-result.start<std::chrono::seconds(seconds)){
-            HANDLE handles[]={s.notification.h,timer.h};
-            auto wait=WaitForMultipleObjects(timer_ok?2:1,handles,FALSE,50);
+        auto next_poll=RtClock::now()+poll_interval;
+        const auto deadline=result.start+std::chrono::seconds(seconds);
+        while(!write_errors&&!(use_mapped&&position_errors)&&RtClock::now()<deadline){
+            DWORD wait=WAIT_TIMEOUT;
+            if(mapped_spin){
+                // Only one MMIO read per scheduled interval, not every spin.
+                // On preemption never fabricate missed observations.
+                auto until=std::min(next_poll,deadline);
+                while(RtClock::now()<until)YieldProcessor();
+                wait=WaitForSingleObject(s.notification.h,0);
+                next_poll=RtClock::now()+poll_interval;
+            }else{
+                HANDLE handles[]={s.notification.h,timer.h};
+                wait=WaitForMultipleObjects(timer_ok?2:1,handles,FALSE,50);
+            }
             auto now=RtClock::now();
-            if(wait==WAIT_TIMEOUT){++wait_timeouts;}
+            if(wait==WAIT_TIMEOUT){if(!mapped_spin)++wait_timeouts;}
             else if(wait!=WAIT_OBJECT_0&&wait!=WAIT_OBJECT_0+1)return finish("wait_dma_event",GetLastError());
             const bool notified=wait==WAIT_OBJECT_0;
             if(notified){
@@ -272,12 +364,13 @@ ActiveResult active_trial(const Filter& filter,const CandidatePin& p,unsigned re
             if(now-last_event>=std::chrono::milliseconds(250)){stalled=true;break;}
             // Sample at timer ticks and on a notification if the timer is
             // unavailable. A late timer tick is recorded as an ambiguous gap.
-            bool poll=wait==WAIT_OBJECT_0+1||!timer_ok||
+            bool poll=mapped_spin||wait==WAIT_OBJECT_0+1||!timer_ok||
                 (notified&&WaitForSingleObject(timer.h,0)==WAIT_OBJECT_0);
             if(poll){sample_cursor();if(timer_ok)timer_ok=arm_poll();}
+            if(use_mapped&&position_errors)break;
             bool got_count=false;
-            if(notified||(!p.capture&&packet_write&&poll))got_count=sample_count();
-            if(!p.capture&&packet_write&&(notified||poll)){
+            if(notified)got_count=sample_count();
+            if(!p.capture&&packet_write&&(notified||(!count_supported&&poll))){
                 // With a modern count, service exactly the next packet. With
                 // legacy cursor scheduling, obtain a fresh bounded observation.
                 if(!count_supported&&!poll)sample_cursor();
@@ -314,6 +407,7 @@ ActiveResult active_trial(const Filter& filter,const CandidatePin& p,unsigned re
         }
         if(timer.valid())CancelWaitableTimer(timer.h);
         result.end=RtClock::now();
+        const auto cpu_end=thread_cpu_ticks();
         double elapsed=std::chrono::duration<double>(result.end-result.start).count();
         double presentation_ratio=presentation_samples>1&&qpc_last>qpc_first&&presentation_last>=presentation_first&&qpf.QuadPart>0?
             double(presentation_last-presentation_first)/(double(qpc_last-qpc_first)/qpf.QuadPart*48000.0):
@@ -322,6 +416,7 @@ ActiveResult active_trial(const Filter& filter,const CandidatePin& p,unsigned re
         bool read_pass=reads.samples>2&&!reads.invalid&&realtime_packet_progress(reads.ratio(frames));
         bool presentation_pass=presentation_samples>2&&!presentation_regressions&&realtime_packet_progress(presentation_ratio);
         bool cursor_pass=!position_errors&&cursor.verified(elapsed);
+        const char* cursor_grade_source=use_mapped?"mapped_register":"legacy_cursor";
         // Prefer independent absolute packet/presentation counters, using a
         // complete unambiguous, real-time cursor trace only as legacy fallback.
         bool progression=p.capture?(read_pass||count_pass||cursor_pass):(count_pass||presentation_pass||cursor_pass);
@@ -330,13 +425,15 @@ ActiveResult active_trial(const Filter& filter,const CandidatePin& p,unsigned re
         bool render_consistent=!packet_write||(committed_packets>0&&
             (render_using_cursor?cursor_pass:(count_pass&&!counts.skipped)));
         result.functional=elapsed>=seconds*.95&&events>2&&!stalled&&!wait_timeouts&&!read_errors&&!write_errors&&!count_errors&&
-            !read_backlog&&progression&&read_consistent&&render_consistent&&
+            !read_backlog&&!(use_mapped&&position_errors)&&progression&&read_consistent&&render_consistent&&
             ((p.capture?(read_pass||count_pass):(count_pass||presentation_pass))||realtime_packet_progress(event_ratio));
         result.strict=result.functional&&priority.high&&!counts.skipped&&!reads.skipped&&
             realtime_packet_progress(event_ratio);
         s.cleanup();
         if(s.cleanup_error)result.strict=result.functional=false;
         o<<",\"elapsed_seconds\":"<<number(elapsed)<<",\"mmcss_high\":"<<(priority.high?"true":"false")
+         <<",\"audio_thread_cpu_percent_one_logical_processor\":"<<number(cpu_end>=cpu_start&&elapsed>0?
+             double(cpu_end-cpu_start)/100000.0/elapsed:std::numeric_limits<double>::quiet_NaN())
          <<",\"dma_notifications\":"<<events<<",\"wait_timeouts\":"<<wait_timeouts<<",\"stalled\":"<<(stalled?"true":"false")
          <<",\"notification_gap_p50_ms\":"<<number(percentile(gaps,.5))<<",\"notification_gap_p95_ms\":"<<number(percentile(gaps,.95))
          <<",\"notification_gap_max_ms\":"<<number(percentile(gaps,1))
@@ -360,11 +457,12 @@ ActiveResult active_trial(const Filter& filter,const CandidatePin& p,unsigned re
          <<",\"render_using_cursor\":"<<(render_using_cursor?"true":"false")
          <<",\"render_packets_committed_after_run\":"<<committed_packets
          <<",\"render_service_failure\":"<<q(render_failure)
-         <<",\"progression_source\":"<<q(p.capture?(read_pass?"read_packet":count_pass?"packet_count":cursor_pass?"legacy_cursor":"unverified"):
-            (count_pass?"packet_count":presentation_pass?"presentation_position":cursor_pass?"legacy_cursor":"unverified"))
+         <<",\"progression_source\":"<<q(p.capture?(read_pass?"read_packet":count_pass?"packet_count":cursor_pass?cursor_grade_source:"unverified"):
+            (count_pass?"packet_count":presentation_pass?"presentation_position":cursor_pass?cursor_grade_source:"unverified"))
          <<",\"presentation_samples\":"<<presentation_samples<<",\"presentation_progress_ratio\":"<<number(presentation_ratio)
          <<",\"presentation_regressions\":"<<presentation_regressions;
-        return finish(write_errors?"render_packet_service":"complete",write_errors?last_write_error:0);
+        return finish(write_errors?"render_packet_service":use_mapped&&position_errors?"mapped_position_read":"complete",
+            write_errors?last_write_error:use_mapped&&position_errors?last_position_error:0);
     }catch(const std::exception& e){
         result.functional=result.strict=false;result.end=RtClock::now();o<<",\"exception\":"<<q(e.what());return finish("exception",ERROR_GEN_FAILURE);
     }

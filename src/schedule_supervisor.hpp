@@ -141,25 +141,25 @@ inline std::string wavert_supervised(const Endpoint& mic,const Endpoint& hp,int 
     auto pass=[](const schedule_detail::ChildResult& r){
         return r.ok&&r.json.starts_with("{\"active_verified\":true,");
     };
-    auto discovery=run("stopped_inventory_and_allocation",0,seconds);
+    // Every active worker re-resolves the exact endpoint/host pin. Avoid the
+    // 36 stopped allocation opens from previous labs; option 10 retains them.
+    // Render first, so its resource failure cannot be blamed on a prior sweep.
     int best_capture=-1,best_render=-1;
     bool capture_worker_crashed=false,render_worker_crashed=false;
     const char* sizes[]={"5ms","2ms","1ms","0.5ms"};
-    if(discovery.ok){
-        for(int i=0;i<4;i++){
-            auto r=run(std::string("capture_")+sizes[i],1+i,seconds);
-            if(!r.ok)capture_worker_crashed=true;
-            if(!pass(r))break;
-            best_capture=i;
-        }
-        // Normal diagnostic failures are independent. After a native process
-        // failure, do not start any other experimental direct RUN trial.
-        for(int i=0;i<4&&!capture_worker_crashed;i++){
-            auto r=run(std::string("render_")+sizes[i],5+i,seconds);
-            if(!r.ok)render_worker_crashed=true;
-            if(!pass(r))break;
-            best_render=i;
-        }
+    for(int i=0;i<4;i++){
+        auto r=run(std::string("render_")+sizes[i],5+i,seconds);
+        if(!r.ok)render_worker_crashed=true;
+        if(!pass(r))break;
+        best_render=i;
+    }
+    // Ordinary diagnostic failures are independent. A native worker failure
+    // stops further direct RUN trials, including mapped-register reads.
+    for(int i=0;i<4&&!render_worker_crashed;i++){
+        auto r=run(std::string("capture_")+sizes[i],1+i,seconds);
+        if(!r.ok)capture_worker_crashed=true;
+        if(!pass(r))break;
+        best_capture=i;
     }
     bool direct_pair=false;int pair_capture=-1,pair_render=-1;
     if(best_capture>=0&&best_render>=0&&!capture_worker_crashed&&!render_worker_crashed){
@@ -179,8 +179,9 @@ inline std::string wavert_supervised(const Endpoint& mic,const Endpoint& hp,int 
       <<",\"verified_duplex\":"<<(direct_pair?"true":"false")
       <<",\"duplex_capture_requested_frames\":"<<(pair_capture<0?"null":std::to_string(frames[pair_capture]))
       <<",\"duplex_render_requested_frames\":"<<(pair_render<0?"null":std::to_string(frames[pair_render]))
+      <<",\"stopped_allocation_sweep_skipped\":true"
       <<",\"wasapi_fallback_attempted\":"<<(fallback?"true":"false")
-      <<",\"note\":\"Diagnostic only: active direct WaveRT capture packet metadata and silent render, no recorded/monitored voice or game audio. Smaller sizes tested only after a functional larger size. Buffer duration is not acoustic latency. No new driver or system configuration changes.\"}";
+      <<",\"note\":\"Diagnostic only: validated read-only position register or IOCTL, capture packet metadata and silent render, no recorded/monitored voice or game audio. Smaller sizes tested only after a functional larger size. Buffer duration is not acoustic latency. No new driver or system configuration changes.\"}";
     return o.str();
 }
 
