@@ -166,8 +166,7 @@ ActiveResult active_trial(const Filter& filter,const CandidatePin& p,unsigned re
             auto p0=write(0);
             o<<",\"initial_setwritepacket_error\":"<<p0.error;
             if(p0.ok){
-                packet_write=true;auto p1=write(1);
-                if(!p1.ok)return finish("prime_second_packet",p1.error);
+                packet_write=true; // Packet 1 is committed only after RUN.
             }else if(!unsupported_property(p0.error))return finish("prime_first_packet",p0.error);
         }
         o<<",\"packetized_silent_render\":"<<(packet_write?"true":"false");
@@ -175,39 +174,116 @@ ActiveResult active_trial(const Filter& filter,const CandidatePin& p,unsigned re
         gaps.reserve(size_t(seconds)*4000);packet_age.reserve(size_t(seconds)*4000);
         RtPriority priority;
         LARGE_INTEGER qpf{};QueryPerformanceFrequency(&qpf);
+        // One-shot high-resolution timer supplies cursor observations even
+        // between notifications. No global timer resolution or priority changes.
+        KsHandle timer{CreateWaitableTimerExW(nullptr,nullptr,0x00000002,TIMER_ALL_ACCESS)};
+        const double poll_seconds=std::min(.001,double(ring.ActualBufferSize)/w.nAvgBytesPerSec/8.0);
+        auto arm_poll=[&](){
+            LARGE_INTEGER due{};due.QuadPart=-std::max<LONGLONG>(1,static_cast<LONGLONG>(poll_seconds*10000000.0));
+            return timer.valid()&&SetWaitableTimer(timer.h,&due,0,nullptr,nullptr,FALSE)!=FALSE;
+        };
+        bool timer_ok=timer.valid();
+        o<<",\"high_resolution_cursor_timer\":"<<(timer_ok?"true":"false")
+         <<",\"cursor_poll_target_ms\":"<<number(poll_seconds*1000.0);
         ResetEvent(s.notification.h);
+        auto run_begin=RtClock::now();
         r=s.transition(KSSTATE_RUN);if(!r.ok)return finish("run",r.error);
         result.started=true;result.start=RtClock::now();
-        auto previous=result.start,next_position=result.start,last_event=result.start;
+        auto previous=result.start,last_event=result.start;
         uint64_t events=0,wait_timeouts=0,read_errors=0,write_errors=0,count_errors=0,position_errors=0,read_backlog=0,timestamp_errors=0;
         uint64_t presentation_samples=0,presentation_regressions=0;
         UINT64 presentation_first=0,presentation_last=0,qpc_first=0,qpc_last=0;
         DWORD last_read_error=0,last_write_error=0,last_count_error=0,last_position_error=0;
-        unsigned cursor_samples=0;UINT64 cursor_first=0,cursor_last=0;bool cursor_changed=false;
-        bool count_supported=true,read_supported=p.capture,presentation_supported=!p.capture;
-        bool stalled=false;
+        CursorProgress cursor{ring.ActualBufferSize,w.nAvgBytesPerSec};
+        bool count_supported=true,read_supported=p.capture,presentation_supported=!p.capture,position_supported=true;
+        bool stalled=false,render_cursor_anchor=false,render_using_cursor=false;
         PacketMonitor counts,reads;
-        ULONG last_committed=1;
-        while(RtClock::now()-result.start<std::chrono::seconds(seconds)){
-            auto wait=WaitForSingleObject(s.notification.h,50);auto now=RtClock::now();
-            if(wait==WAIT_TIMEOUT){
-                ++wait_timeouts;if(now-last_event>=std::chrono::milliseconds(250)){stalled=true;break;}
-                continue;
+        ULONG last_committed=0;
+        uint64_t committed_packets=0;
+        const uint64_t packet_bytes=ring.ActualBufferSize/2;
+        auto time_since_run=[&](RtClock::time_point t){return std::chrono::duration<double>(t-result.start).count();};
+        auto sample_cursor=[&](){
+            if(!position_supported)return;
+            KSAUDIO_POSITION pos{};
+            auto begin=RtClock::now();
+            auto cr=s.io.get(s.pin.h,KSPROPSETID_Audio,KSPROPERTY_AUDIO_POSITION,pos);
+            auto end=RtClock::now();
+            if(cr.ok&&cr.bytes>=sizeof(pos)){
+                cursor.add(pos.PlayOffset,time_since_run(begin),time_since_run(end));
+            }else{
+                last_position_error=cr.error;
+                if(!cursor.seen&&unsupported_property(cr.error))position_supported=false;
+                else ++position_errors;
             }
-            if(wait!=WAIT_OBJECT_0)return finish("wait_dma_event",GetLastError());
-            last_event=now;
-            if(events&&gaps.size()<gaps.capacity())gaps.push_back(std::chrono::duration<double,std::milli>(now-previous).count());
-            previous=now;++events;
-            ULONG count=0;bool got_count=false;
-            if(count_supported){
-                auto c=s.io.get(s.pin.h,KSPROPSETID_RtAudio,KSPROPERTY_RTAUDIO_PACKETCOUNT,count);
-                if(c.ok&&c.bytes>=sizeof(count)){counts.add(count,RtClock::now(),frames);got_count=true;}
-                else{
-                    last_count_error=c.error;
-                    if(!counts.seen&&unsupported_property(c.error))count_supported=false;else ++count_errors;
-                }
+        };
+        auto sample_count=[&](){
+            if(!count_supported)return false;
+            ULONG count=0;
+            auto c=s.io.get(s.pin.h,KSPROPSETID_RtAudio,KSPROPERTY_RTAUDIO_PACKETCOUNT,count);
+            if(c.ok&&c.bytes>=sizeof(count)){counts.add(count,RtClock::now(),frames);return true;}
+            last_count_error=c.error;
+            if(!counts.seen&&unsupported_property(c.error))count_supported=false;else ++count_errors;
+            return false;
+        };
+        // Start service immediately on RUN, not at the first DMA notification.
+        // A count of zero identifies packet zero in flight. If count is not
+        // implemented, require a fresh start anchor before using the cursor:
+        // the entire transition + first position query must fit in one packet.
+        bool initial_count=sample_count();
+        if(!initial_count&&packet_write){
+            sample_cursor();
+            render_cursor_anchor=cursor.observable()&&cursor.first_offset<packet_bytes&&
+                std::chrono::duration<double>(RtClock::now()-run_begin).count()*w.nAvgBytesPerSec<packet_bytes;
+        }
+        const char* render_failure="none";
+        auto service_render=[&](bool got_count){
+            if(!packet_write)return true;
+            uint32_t current=0;
+            if(got_count&&!render_using_cursor){
+                if(counts.invalid){render_failure="invalid_packet_count";return false;}
+                current=counts.last;
+            }else if(!count_supported&&render_cursor_anchor&&cursor.observable()&&!position_errors){
+                render_using_cursor=true;
+                current=static_cast<uint32_t>((cursor.first_offset+cursor.advanced)/packet_bytes);
+            }else {render_failure="no_safe_packet_position";return false;}
+            uint32_t next=0;
+            if(!next_render_packet(current,last_committed,next)){render_failure="missed_packet_deadline";return false;}
+            if(next==last_committed)return true;
+            auto wr=write(next);
+            if(!wr.ok){last_write_error=wr.error;render_failure="driver_rejected_packet";return false;}
+            last_committed=next;++committed_packets;return true;
+        };
+        if(!service_render(initial_count)){++write_errors;}
+        if(!cursor.seen)sample_cursor();
+        if(timer_ok)timer_ok=arm_poll();
+        auto next_presentation=result.start;
+        while(!write_errors&&RtClock::now()-result.start<std::chrono::seconds(seconds)){
+            HANDLE handles[]={s.notification.h,timer.h};
+            auto wait=WaitForMultipleObjects(timer_ok?2:1,handles,FALSE,50);
+            auto now=RtClock::now();
+            if(wait==WAIT_TIMEOUT){++wait_timeouts;}
+            else if(wait!=WAIT_OBJECT_0&&wait!=WAIT_OBJECT_0+1)return finish("wait_dma_event",GetLastError());
+            const bool notified=wait==WAIT_OBJECT_0;
+            if(notified){
+                last_event=now;
+                if(events&&gaps.size()<gaps.capacity())gaps.push_back(std::chrono::duration<double,std::milli>(now-previous).count());
+                previous=now;++events;
             }
-            if(p.capture&&read_supported){
+            if(now-last_event>=std::chrono::milliseconds(250)){stalled=true;break;}
+            // Sample at timer ticks and on a notification if the timer is
+            // unavailable. A late timer tick is recorded as an ambiguous gap.
+            bool poll=wait==WAIT_OBJECT_0+1||!timer_ok||
+                (notified&&WaitForSingleObject(timer.h,0)==WAIT_OBJECT_0);
+            if(poll){sample_cursor();if(timer_ok)timer_ok=arm_poll();}
+            bool got_count=false;
+            if(notified||(!p.capture&&packet_write&&poll))got_count=sample_count();
+            if(!p.capture&&packet_write&&(notified||poll)){
+                // With a modern count, service exactly the next packet. With
+                // legacy cursor scheduling, obtain a fresh bounded observation.
+                if(!count_supported&&!poll)sample_cursor();
+                if(!service_render(got_count)){++write_errors;break;}
+            }
+            if(notified&&p.capture&&read_supported){
                 for(unsigned i=0;i<4;i++){
                     KSRTAUDIO_GETREADPACKET_INFO info{};
                     auto rd=s.io.get(s.pin.h,KSPROPSETID_RtAudio,KSPROPERTY_RTAUDIO_GETREADPACKET,info);
@@ -221,38 +297,22 @@ ActiveResult active_trial(const Filter& filter,const CandidatePin& p,unsigned re
                     if(qpf.QuadPart>0&&info.PerformanceCounterValue&&info.PerformanceCounterValue<=static_cast<UINT64>(at.QuadPart)){
                         if(packet_age.size()<packet_age.capacity())packet_age.push_back(double(static_cast<UINT64>(at.QuadPart)-info.PerformanceCounterValue)*1000.0/qpf.QuadPart);
                     }else ++timestamp_errors;
-                    // This is a privacy-preserving packet service test: never
-                    // read/copy the captured PCM payload and never save a sample.
                     if(!info.MoreData)break;
                     if(i==3)++read_backlog;
                 }
-            }else if(packet_write){
-                if(!got_count){++write_errors;break;}
-                ULONG next=count+1;
-                if(next!=last_committed){
-                    auto wr=write(next);if(!wr.ok){last_write_error=wr.error;++write_errors;break;}
-                    last_committed=next;
-                }
             }
-            if(now>=next_position){
-                next_position=now+std::chrono::milliseconds(25);
-                KSAUDIO_POSITION pos{};auto cr=s.io.get(s.pin.h,KSPROPSETID_Audio,KSPROPERTY_AUDIO_POSITION,pos);
-                if(cr.ok&&cr.bytes>=sizeof(pos)){
-                    if(!cursor_samples)cursor_first=pos.PlayOffset;
-                    else if(pos.PlayOffset!=cursor_last)cursor_changed=true;
-                    cursor_last=pos.PlayOffset;++cursor_samples;
-                }else{last_position_error=cr.error;++position_errors;}
-                if(presentation_supported){
-                    KSAUDIO_PRESENTATION_POSITION pos2{};
-                    auto pr=s.io.get(s.pin.h,KSPROPSETID_RtAudio,KSPROPERTY_RTAUDIO_PRESENTATION_POSITION,pos2);
-                    if(pr.ok&&pr.bytes>=sizeof(pos2)&&pos2.u64QPCPosition){
-                        if(!presentation_samples){presentation_first=pos2.u64PositionInBlocks;qpc_first=pos2.u64QPCPosition;}
-                        else if(pos2.u64PositionInBlocks<presentation_last||pos2.u64QPCPosition<qpc_last)++presentation_regressions;
-                        presentation_last=pos2.u64PositionInBlocks;qpc_last=pos2.u64QPCPosition;++presentation_samples;
-                    }else if(!presentation_samples&&unsupported_property(pr.error))presentation_supported=false;
-                }
+            if(now>=next_presentation&&presentation_supported){
+                next_presentation=now+std::chrono::milliseconds(25);
+                KSAUDIO_PRESENTATION_POSITION pos2{};
+                auto pr=s.io.get(s.pin.h,KSPROPSETID_RtAudio,KSPROPERTY_RTAUDIO_PRESENTATION_POSITION,pos2);
+                if(pr.ok&&pr.bytes>=sizeof(pos2)&&pos2.u64QPCPosition){
+                    if(!presentation_samples){presentation_first=pos2.u64PositionInBlocks;qpc_first=pos2.u64QPCPosition;}
+                    else if(pos2.u64PositionInBlocks<presentation_last||pos2.u64QPCPosition<qpc_last)++presentation_regressions;
+                    presentation_last=pos2.u64PositionInBlocks;qpc_last=pos2.u64QPCPosition;++presentation_samples;
+                }else if(!presentation_samples&&unsupported_property(pr.error))presentation_supported=false;
             }
         }
+        if(timer.valid())CancelWaitableTimer(timer.h);
         result.end=RtClock::now();
         double elapsed=std::chrono::duration<double>(result.end-result.start).count();
         double presentation_ratio=presentation_samples>1&&qpc_last>qpc_first&&presentation_last>=presentation_first&&qpf.QuadPart>0?
@@ -261,16 +321,19 @@ ActiveResult active_trial(const Filter& filter,const CandidatePin& p,unsigned re
         bool count_pass=counts.samples>2&&!counts.invalid&&realtime_packet_progress(counts.ratio(frames));
         bool read_pass=reads.samples>2&&!reads.invalid&&realtime_packet_progress(reads.ratio(frames));
         bool presentation_pass=presentation_samples>2&&!presentation_regressions&&realtime_packet_progress(presentation_ratio);
-        // Do not promote notification frequency or a wrapping cursor alone
-        // into proof of frame progression. A packet counter or absolute
-        // presentation position must independently track real time.
-        bool progression=p.capture?(read_pass||count_pass):(count_pass||presentation_pass);
+        bool cursor_pass=!position_errors&&cursor.verified(elapsed);
+        // Prefer independent absolute packet/presentation counters, using a
+        // complete unambiguous, real-time cursor trace only as legacy fallback.
+        bool progression=p.capture?(read_pass||count_pass||cursor_pass):(count_pass||presentation_pass||cursor_pass);
+        const double event_ratio=double(events)*frames/(double(48000)*elapsed);
         bool read_consistent=!reads.seen||(read_pass&&!reads.skipped&&!reads.repeated&&!timestamp_errors);
-        bool render_consistent=!(packet_write&&(!count_pass||counts.skipped));
+        bool render_consistent=!packet_write||(committed_packets>0&&
+            (render_using_cursor?cursor_pass:(count_pass&&!counts.skipped)));
         result.functional=elapsed>=seconds*.95&&events>2&&!stalled&&!wait_timeouts&&!read_errors&&!write_errors&&!count_errors&&
-            !read_backlog&&progression&&read_consistent&&render_consistent;
+            !read_backlog&&progression&&read_consistent&&render_consistent&&
+            ((p.capture?(read_pass||count_pass):(count_pass||presentation_pass))||realtime_packet_progress(event_ratio));
         result.strict=result.functional&&priority.high&&!counts.skipped&&!reads.skipped&&
-            realtime_packet_progress(double(events)*frames/(double(48000)*elapsed));
+            realtime_packet_progress(event_ratio);
         s.cleanup();
         if(s.cleanup_error)result.strict=result.functional=false;
         o<<",\"elapsed_seconds\":"<<number(elapsed)<<",\"mmcss_high\":"<<(priority.high?"true":"false")
@@ -284,11 +347,24 @@ ActiveResult active_trial(const Filter& filter,const CandidatePin& p,unsigned re
          <<",\"write_packet_errors\":"<<write_errors<<",\"last_write_error\":"<<last_write_error
          <<",\"packet_count_errors\":"<<count_errors<<",\"last_count_error\":"<<last_count_error
          <<",\"position_query_errors\":"<<position_errors<<",\"last_position_error\":"<<last_position_error
-         <<",\"cursor_samples\":"<<cursor_samples<<",\"cursor_changed\":"<<(cursor_changed?"true":"false")
-         <<",\"first_cursor_bytes\":"<<cursor_first<<",\"last_cursor_bytes\":"<<cursor_last
+         <<",\"cursor_samples\":"<<cursor.samples<<",\"cursor_changed\":"<<(cursor.advanced?"true":"false")
+         <<",\"first_cursor_bytes\":"<<cursor.first_offset<<",\"last_cursor_bytes\":"<<cursor.last_offset
+         <<",\"cursor_progress_bytes\":"<<cursor.advanced<<",\"cursor_wraps\":"<<cursor.wraps
+         <<",\"cursor_ambiguous_gaps\":"<<cursor.ambiguous<<",\"cursor_invalid_deltas\":"<<cursor.invalid
+         <<",\"cursor_max_observation_gap_ms\":"<<number(cursor.max_gap*1000.0)
+         <<",\"cursor_max_query_ms\":"<<number(cursor.max_query*1000.0)
+         <<",\"cursor_progress_ratio\":"<<number(cursor.ratio())<<",\"cursor_verified\":"<<(cursor_pass?"true":"false")
+         <<",\"cursor_timer_operational\":"<<(timer_ok?"true":"false")
+         <<",\"notification_progress_ratio\":"<<number(event_ratio)
+         <<",\"render_cursor_start_anchor\":"<<(render_cursor_anchor?"true":"false")
+         <<",\"render_using_cursor\":"<<(render_using_cursor?"true":"false")
+         <<",\"render_packets_committed_after_run\":"<<committed_packets
+         <<",\"render_service_failure\":"<<q(render_failure)
+         <<",\"progression_source\":"<<q(p.capture?(read_pass?"read_packet":count_pass?"packet_count":cursor_pass?"legacy_cursor":"unverified"):
+            (count_pass?"packet_count":presentation_pass?"presentation_position":cursor_pass?"legacy_cursor":"unverified"))
          <<",\"presentation_samples\":"<<presentation_samples<<",\"presentation_progress_ratio\":"<<number(presentation_ratio)
          <<",\"presentation_regressions\":"<<presentation_regressions;
-        return finish("complete",0);
+        return finish(write_errors?"render_packet_service":"complete",write_errors?last_write_error:0);
     }catch(const std::exception& e){
         result.functional=result.strict=false;result.end=RtClock::now();o<<",\"exception\":"<<q(e.what());return finish("exception",ERROR_GEN_FAILURE);
     }

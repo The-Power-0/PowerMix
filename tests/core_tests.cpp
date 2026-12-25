@@ -67,6 +67,31 @@ int main() {
         require(pm::sane_packet_delta(3,16,.001,48000),"plausible packet advance");
         require(pm::realtime_packet_progress(pm::packet_progress(15000,16,48000,5)),"sub-ms packet realtime progress");
         require(!pm::realtime_packet_progress(pm::packet_progress(5000,16,48000,5)),"stalled/slow packets rejected");
+        pm::CursorProgress cursor{1024,192000};
+        for(unsigned i=0;i<=10000;i++){
+            uint64_t offset=(uint64_t(i)*96)%1024;
+            cursor.add(offset,double(i)*.0005,double(i)*.0005+.00001);
+        }
+        require(cursor.verified(5)&&cursor.wraps>900,"legacy cursor wraps and realtime progress");
+        require(std::abs(cursor.ratio()-1)<.0001,"legacy cursor byte accounting");
+        pm::CursorProgress late{1024,192000};late.add(0,0,.00001);late.add(64,.006,.00601);
+        require(!late.observable()&&late.ambiguous==1,"unobserved wrap rejected");
+        pm::CursorProgress reverse{1024,192000};reverse.add(128,0,.00001);reverse.add(124,.0001,.00011);
+        require(!reverse.observable()&&reverse.invalid==1,"backwards cursor jump rejected");
+        pm::CursorProgress stuck{1024,192000};
+        for(unsigned i=0;i<=10000;i++)stuck.add(0,i*.0005,i*.0005+.00001);
+        require(!stuck.verified(5),"stationary cursor rejected");
+        pm::CursorProgress outside{1024,192000};outside.add(1025,0,.00001);
+        require(!outside.observable()&&outside.invalid==1,"out of range cursor rejected");
+        pm::CursorProgress small{128,192000};
+        for(unsigned i=0;i<=60000;i++)small.add((uint64_t(i)*16)%128,i/12000.0,i/12000.0+.000005);
+        require(small.verified(5),"sub-ms ring with clean observations");
+        uint32_t next=0;
+        require(pm::next_render_packet(0,0,next)&&next==1,"prime only packet zero then run");
+        require(pm::next_render_packet(0,1,next)&&next==1,"do not submit duplicate");
+        require(pm::next_render_packet(1,1,next)&&next==2,"advance only one packet");
+        require(!pm::next_render_packet(2,1,next),"reject missed playback deadline");
+        require(pm::next_render_packet(UINT32_MAX,UINT32_MAX,next)&&next==0,"render sequence wrap");
         std::cout<<"Core tests passed\n"; return 0;
     } catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

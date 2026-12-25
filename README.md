@@ -2,7 +2,17 @@
 
 **Native Windows audio control and ultra-low-latency LAN voice — without additional hardware.**
 
-## v0.1.6 — Direct WaveRT streaming lab (experimental)
+## v0.1.7 — Legacy WaveRT compatibility lab (experimental)
+
+On the Lenovo, v0.1.6 resolved both physical host pins, allocated 0.667 ms notification rings in STOP, and ran a 5.333 ms microphone ring for five seconds with 1,872 notifications. The driver did not expose the capture packet/count properties. Playback accepted packet zero in PAUSE but rejected packet one before RUN. No active sub-ms or duplex result was verified.
+
+This version adds a high-resolution one-shot timer to observe the looped play/record byte cursor between DMA notifications. The cursor grade requires a full monotonic, unambiguous modulo trace spanning at least 95% of the trial, real-time byte progression and matching notification cadence. Any long gap, implausible delta or failed query invalidates this fallback; packet/presentation counters are still preferred when available. No hardware register is dereferenced.
+
+Playback now commits only packet zero before RUN. The next packet is submitted immediately after RUN using an available packet count, or a freshly anchored cursor if count is explicitly unsupported. Further packets must be sequential; missed deadlines, ambiguous cursor positions and rejected writes stop the render trial rather than skipping or blindly retrying. The ring still contains only prefilled silence. Reports include cursor wrap counts, ambiguous gaps, maximum query times, measured ratios, progression source and the playback service failure reason.
+
+**Retest:** option 12, physical Realtek microphone and headphones, 5 seconds, RUN. Send the resulting PowerMix-report-wavert JSON. No hardware, virtual cable, live voice or game routing changes.
+
+## v0.1.6 — Direct WaveRT streaming lab (historical details)
 
 The v0.1.5 Lenovo report mapped both adapter topology anchors and confirmed a unique microphone WaveRT pin. Notification allocation rounded a 0.5 ms request to a 0.667 ms two-packet ring; ordinary allocations rounded to 10.667 ms. Playback had two reachable input pins. v0.1.6 queries the KS audio-engine node and its descriptor to select the host pin (not the offload pin) only if the descriptor explains all competing candidates. Otherwise playback remains unavailable.
 
@@ -192,6 +202,7 @@ The portable core tests also compile on Linux (the application requires Windows)
 | 0.1.0 | Latency Lab, device discovery, shared-mode tests, LAN diagnostics |
 | 0.1.1 | Advanced exclusive and paired tests, experimental VB-Cable bridge |
 | 0.1.2 | Fine exclusive-period tuning, clock progression and synthetic CPU verification |
+| 0.1.7 | Legacy cursor progression verification and deferred playback priming |
 | 0.1.6 | Active isolated WaveRT notification streaming, engine role resolution and diagnostic fallback |
 | 0.1.5 | Isolated scheduling worker recovery, incremental journal and adapter physical-link resolution |
 | 0.1.4 | Directional KS topology mapping, sub-ms WaveRT allocation, device clock and scheduling lab |

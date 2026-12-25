@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.7 — Legacy WaveRT compatibility
+
+- Independently verify bounded modulo byte cursor progression with high-resolution polling between DMA notifications when newer packet properties are unsupported.
+- Report wrap ambiguity, implausible offsets, query timing, progression source and observed notification ratio.
+- Prime packet zero in PAUSE; submit subsequent silent packets after RUN using sequential packet-count or validated cursor scheduling. Fail closed on unverified or missed packet deadlines.
+- Preserve isolated staged capture/render/duplex trials, silence-only rendering, and metadata-only capture.
+- Add deterministic cursor-wrap, delayed observation, invalid delta, stalled cursor, sub-ms and playback sequence tests.
+
 ## 0.1.6 — Direct WaveRT streaming lab
 
 - Resolve ambiguous playback host/offload pins via the driver audio engine descriptor.
