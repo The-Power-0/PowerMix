@@ -158,13 +158,18 @@ int main() {
         pm::CyclicLeadPlanner gap(4096,192000,4);
         require(gap.add(0,192,0,.00001,reserved,guard),"initial lead");
         require(gap.add(960,1152,.005,.00501,reserved,guard),"bounded gap observation");
-        require(gap.targets[3].blocked>0,"late observations block small write targets");
+        require(gap.targets[3].rebases>0&&gap.targets[3].deadline_misses>0,"late observations count missed queue coverage, not stale current query");
         require(!gap.add(1,192,.006,.00601,reserved,guard),"unaligned cursor rejected");
         pm::CyclicLeadPlanner missed(4096,192000,4);
         require(missed.add(0,192,0,.00001,reserved,guard),"seed shadow queue");
         require(missed.add(480,672,.0025,.00251,reserved,guard),"guarded shadow advance");
         require(missed.add(576,768,.003,.00301,reserved,guard),"shadow resumes after blocked target");
         require(missed.targets[2].rebases>0&&missed.targets[2].gap_bytes>0,"shadow underrun not hidden");
+        require(pm::decode_wave_stage(pm::precision_lead_stage,stage)&&stage.plain_render_profile==pm::WaveProfile::precision&&stage.lead_analysis,"precision stage");
+        require(pm::decode_wave_stage(pm::spin_lead_stage,stage)&&stage.plain_render_profile==pm::WaveProfile::spin_affinity,"spin stage");
+        for(int id:{pm::wasapi_precision_stage,pm::wasapi_watchdog_stage,pm::wasapi_spin_stage})
+            require(pm::decode_wave_stage(id,stage)&&stage.wasapi_capture&&stage.capture==144&&stage.render==480&&!stage.render_notify,"mixed WASAPI/native stage");
+        require(pm::decode_wave_stage(pm::large_duplex_stage,stage)&&stage.capture==480&&!stage.wasapi_capture,"large native duplex");
         require(!pm::decode_wave_stage(pm::max_wave_stage+1,stage),"invalid stage rejected");
         uint32_t next=0;
         require(pm::next_render_packet(0,0,next)&&next==1,"prime only packet zero then run");

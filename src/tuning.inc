@@ -70,7 +70,7 @@ struct StressWorkers {
     void stop(){for(auto& t:workers)t.request_stop();workers.clear();}
     ~StressWorkers(){stop();}
 };
-struct TuneResult { bool functional=false,strict=false,clocks_verified=false; std::string json; };
+struct TuneResult { bool functional=false,strict=false,clocks_verified=false; std::string json; Clock::time_point start{},end{}; };
 struct ScheduleConfig { bool high=false,hybrid=false,detailed_clock=false; };
 TuneResult tune_run(Stream* mic,Stream* out,int seconds,int workers,ScheduleConfig schedule={}){
 
@@ -110,7 +110,7 @@ TuneResult tune_run(Stream* mic,Stream* out,int seconds,int workers,ScheduleConf
         if(dead(mic,a)||dead(out,b)){early_stall=true;break;}
     }
     ac.sample();bc.sample();
-    auto elapsed=std::chrono::duration<double>(Clock::now()-start).count();auto cpu1=threadtime();
+    auto end=Clock::now();auto elapsed=std::chrono::duration<double>(end-start).count();auto cpu1=threadtime();
     if(out)out->stop();
     if(mic)mic->stop();
     pressure.stop();
@@ -142,7 +142,7 @@ TuneResult tune_run(Stream* mic,Stream* out,int seconds,int workers,ScheduleConf
       <<",\"render_frame_progress_ratio\":"<<(out?number(rate_ratio(out,b)):"null")
       <<",\"capture\":"<<(mic?a.json():"null")<<",\"render\":"<<(out?b.json():"null")
       <<",\"capture_clock\":"<<(mic?ac.json():"null")<<",\"render_clock\":"<<(out?bc.json():"null")<<"}";
-    return {good,strict,clocks,o.str()};
+    return {good,strict,clocks,o.str(),start,end};
 }
 struct TunedChoice {
     NativeFormat format;

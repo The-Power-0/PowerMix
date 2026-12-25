@@ -27,7 +27,7 @@ jobs:
           Get-FileHash dist/PowerMix.exe -Algorithm SHA256 | Format-List | Out-File dist/SHA256.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: PowerMix-v0.1.11-windows-x64
+          name: PowerMix-v0.1.12-windows-x64
           path: dist/
           if-no-files-found: error
 

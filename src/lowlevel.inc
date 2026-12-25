@@ -228,6 +228,28 @@ template<class Work> LowResult on_worker(Work work){
     std::jthread t([&]{r=work();});t.join();return r;
 }
 }
+MixedCaptureResult wasapi_capture_diagnostic(const Endpoint& mic,int seconds,uintptr_t mask){
+    MixedCaptureResult result;
+    try{
+        WorkerCom com;ThreadAffinity affinity(static_cast<DWORD_PTR>(mask));
+        auto mc=survey(mic);
+        auto f=best_low_format(mc,true,48000);
+        auto period=std::max<REFERENCE_TIME>(mc.minimum,30000);
+        auto stream=open_exclusive(mic,f,period,false);
+        auto run=tune_run(stream.get(),nullptr,seconds,0,{true,false,true});
+        result.start=run.start;result.end=run.end;
+        result.functional=run.functional&&run.clocks_verified;
+        result.strict=run.strict&&run.clocks_verified&&(!mask||affinity.previous);
+        result.json="{\"backend\":\"wasapi_exclusive_event\",\"stream\":"+stream->info()+
+            ",\"functional_candidate\":"+(result.functional?"true":"false")+
+            ",\"strict_candidate\":"+(result.strict?"true":"false")+
+            ",\"affinity_applied\":"+(affinity.previous?"true":"false")+
+            ",\"run\":"+run.json+"}";
+    }catch(const std::exception& e){
+        result.safe=false;result.json="{\"backend\":\"wasapi_exclusive_event\",\"error\":"+q(e.what())+"}";
+    }
+    return result;
+}
 std::string lowlevel_audio(const Endpoint& mic,const Endpoint& hp,int sweep_seconds,int verify_seconds){
     if(!mic.capture||hp.capture)throw std::runtime_error("Select physical capture and render endpoints");
     if(sweep_seconds<2||sweep_seconds>15||verify_seconds<5||verify_seconds>120)throw std::runtime_error("Invalid low-level durations");

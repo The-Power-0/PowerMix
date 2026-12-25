@@ -97,14 +97,14 @@ struct CursorProgress {
 // driver query. A guard models observation age, not a proven DMA safety bound.
 struct LeadTarget {
     unsigned ms=0;
-    uint64_t eligible=0,blocked=0,rebases=0,gap_bytes=0,planned_bytes=0;
+    uint64_t eligible=0,blocked=0,rebases=0,gap_bytes=0,planned_bytes=0,deadline_misses=0;
     uint64_t end=0;
     bool seeded=false;
 };
 struct CyclicLeadPlanner {
     uint64_t ring,rate,align;
     CursorProgress play,write;
-    std::array<LeadTarget,4> targets{{{1},{2},{3},{5}}};
+    std::array<LeadTarget,7> targets{{{1},{2},{3},{4},{5},{6},{8}}};
     uint64_t valid=0,rejected=0,query_errors=0;
     double previous_begin=0;
     bool seen=false;
@@ -126,18 +126,22 @@ struct CyclicLeadPlanner {
         if(play.invalid+play.ambiguous+write.invalid+write.ambiguous!=faults||
            envelope<0||envelope*rate>=ring*.5||p==w){reject();return false;}
         reserved=w>=p?w-p:ring-p+w;
-        guard=uint64_t(std::ceil((envelope+.0005)*rate/align))*align;
+        // Query duration bounds the age of THIS observation. The previous
+        // scheduling interval is not charged a second time at this write;
+        // actual cursor movement since last service drives shadow gaps.
+        guard=uint64_t(std::ceil((end-begin+.0005)*rate/align))*align;
         ++valid;
         // Local absolute timeline; any ambiguous interval invalidates the
         // trace grade. After a rejected sample, seed a new shadow segment.
         const uint64_t base=play.first_offset+play.advanced;
         for(auto& t:targets){
             const uint64_t target_bytes=(rate*t.ms/1000/align)*align;
+            const uint64_t safe_start=base+reserved+guard;
+            if(t.seeded&&t.end<base+reserved)++t.deadline_misses;
             if(guard>=ring||reserved>=ring-guard||target_bytes<=reserved+guard||target_bytes>=ring-guard){
                 ++t.blocked;continue;
             }
             ++t.eligible;
-            const uint64_t safe_start=base+reserved+guard;
             const uint64_t desired=base+target_bytes;
             if(!t.seeded){t.end=safe_start;t.seeded=true;}
             else if(t.end<safe_start){++t.rebases;t.gap_bytes+=safe_start-t.end;t.end=safe_start;}
@@ -149,12 +153,13 @@ struct CyclicLeadPlanner {
         return !query_errors&&!rejected&&valid>2&&play.verified(duration)&&write.verified(duration);
     }
 };
-enum class WaveProfile { hybrid=0,event_watchdog=1,spin_affinity=2 };
+enum class WaveProfile { hybrid=0,event_watchdog=1,spin_affinity=2,precision=3 };
 inline const char* wave_profile_name(WaveProfile profile){
     switch(profile){
         case WaveProfile::hybrid:return "hybrid";
         case WaveProfile::event_watchdog:return "event_watchdog";
         case WaveProfile::spin_affinity:return "spin_affinity";
+        case WaveProfile::precision:return "precision";
     }
     return "invalid";
 }
@@ -164,12 +169,14 @@ struct WaveStage {
     unsigned render_bits=16;
     bool render_notify=true;
     bool lead_analysis=false;
+    WaveProfile plain_render_profile=WaveProfile::event_watchdog;
+    bool wasapi_capture=false;
 };
 // Keep the original stage IDs intact. Architecture stages add exact frame
 // requests, 16-bit or 24-valid-in-32 PCM, plain cyclic controls and duplex.
 inline constexpr unsigned arch_render_frames[]={480,256,192,96,64,32};
 inline constexpr unsigned capture_sweep_frames[]={240,96,48,24};
-inline constexpr int arch_render_start=73,plain_render_start=97,arch_duplex_start=99,plain_lead_stage=195,mixed_duplex_start=196,max_wave_stage=203;
+inline constexpr int arch_render_start=73,plain_render_start=97,arch_duplex_start=99,plain_lead_stage=195,mixed_duplex_start=196,precision_lead_stage=204,spin_lead_stage=205,wasapi_precision_stage=206,wasapi_watchdog_stage=207,wasapi_spin_stage=208,large_capture_stage=209,large_duplex_stage=210,max_wave_stage=210;
 inline int aligned_render_stage(int format,int size,bool spin=false){
     return arch_render_start+(format*6+size)*2+int(spin);
 }
@@ -198,6 +205,15 @@ inline bool decode_wave_stage(int stage,WaveStage& out){
     if(stage<arch_duplex_start){
         out.render=480;out.render_bits=stage==plain_render_start?16u:32u;out.render_notify=false;
         out.profile=WaveProfile::event_watchdog;return true;
+    }
+    if(stage>=precision_lead_stage){
+        if(stage==large_capture_stage){out.capture=480;return true;}
+        out.render=480;out.render_notify=false;out.lead_analysis=true;
+        out.plain_render_profile=(stage==spin_lead_stage||stage==wasapi_spin_stage)?WaveProfile::spin_affinity:
+            stage==wasapi_watchdog_stage?WaveProfile::event_watchdog:WaveProfile::precision;
+        if(stage==large_duplex_stage)out.capture=480;
+        if(stage>=wasapi_precision_stage&&stage<=wasapi_spin_stage){out.capture=144;out.wasapi_capture=true;}
+        return true;
     }
     if(stage>=plain_lead_stage){
         out.render=480;out.render_notify=false;out.lead_analysis=true;

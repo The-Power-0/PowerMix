@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.12 — Precision playback and mixed audio lab
+
+- Compare watchdog, precision timer with bounded spin tail, and short full spin affinity render; measure actual interval and query distributions.
+- Split current query age from observed service intervals; add queue targets 4, 6, and 8 ms and count modeled reserved-boundary misses separately from guarded queue gaps.
+- Add exclusive event WASAPI capture + native cyclic render, actual concurrent RUN overlap, longer watchdog stability grade and separately labeled functional/strict results.
+- Retain native capture sweep, larger capture control and fault isolation; all tests are silent/read-only shadow planning.
+
 ## 0.1.11 — Cyclic lead and mixed duplex lab
 
 - Prioritize the verified PCM16 traditional cyclic playback path; compare baseline and paired position-query RUN.

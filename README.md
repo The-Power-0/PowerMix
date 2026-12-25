@@ -2,7 +2,18 @@
 
 **Native Windows audio control and ultra-low-latency LAN voice — without additional hardware.**
 
-## v0.1.11 — Cyclic lead and mixed duplex lab (experimental)
+## v0.1.12 — Precision playback and mixed audio lab (experimental)
+
+Lenovo v0.1.11 measured 19,700 valid paired driver observations across three playback trials with exactly 1 ms play/write separation. All shadow queue targets failed continuous grading, and strict native duplex failed due to capture observation gaps. The 3 ms exclusive WASAPI capture / 5 ms exclusive render fallback was functional, but not strict.
+
+- Compare the existing 1 ms watchdog, a 0.5 ms precision timer with bounded 200 us spin tail (when MMCSS high applies), and a short 0.25 ms mapped spin-affinity control. Report actual poll cadence p50/p95/p99/max, query duration and CPU. The precise spin experiments are diagnostic, not intended for gaming.
+- Shadow queues now use current query duration + 0.5 ms as the hypothetical write guard; prior scheduling interval is measured separately. Count modeled boundary misses, rebases and gaps from actual observed virtual cursor advance. Test 1/2/3/4/5/6/8 ms. This does not certify live DMA safety.
+- Pair exclusive event WASAPI capture with PCM16 native cyclic render in dedicated threads. Request 3 ms or driver minimum, discard all captured PCM, verify capture clock and actual concurrent RUN overlap. Compare precision/spin profiles and a longer watchdog trial; functional and strict results are distinct.
+- Keep native notification capture sweep, larger 10 ms requested capture control when the native pair fails, worker isolation and fallback. No active PCM writes or LAN voice yet.
+
+**Retest:** close other audio apps, launch 0.1.12, select option 12, physical Realtek mic/headphones, default 5 seconds, RUN. No reboot required unless device access fails. This lab may take several minutes. Send the report and progress journal if interrupted.
+
+## v0.1.11 — Cyclic lead and mixed duplex lab (historical)
 
 The Lenovo v0.1.10 report verified the traditional PCM16 cyclic render path: 4,096 actual bytes (21.333 ms ring), nominal cursor progression, no ambiguous gaps, and roughly 1.9% of one logical CPU. The final driver play/write snapshot was 192 bytes apart (1 ms at 48 kHz stereo PCM16). This is only a single snapshot, not a measured playback delay. Notification render did not pass.
 
@@ -258,6 +269,7 @@ The portable core tests also compile on Linux (the application requires Windows)
 | 0.1.0 | Latency Lab, device discovery, shared-mode tests, LAN diagnostics |
 | 0.1.1 | Advanced exclusive and paired tests, experimental VB-Cable bridge |
 | 0.1.2 | Fine exclusive-period tuning, clock progression and synthetic CPU verification |
+| 0.1.12 | Precision scheduling, corrected shadow model, WASAPI/native pairing |
 | 0.1.11 | Paired cyclic cursors, shadow lead targets, mixed duplex reliability |
 | 0.1.10 | Exact-size playback controls, cyclic allocation, PCM format sweep |
 | 0.1.9 | Independent render packet polling, adaptive profiles, exploration grading and retries |

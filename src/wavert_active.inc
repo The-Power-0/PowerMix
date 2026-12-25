@@ -285,13 +285,14 @@ ActiveResult active_trial(const Filter& filter,const CandidatePin& p,unsigned re
         // timer + short spin tail, and event/notification plus watchdog timer.
         // All render profiles independently poll the authoritative packet count.
         const bool can_spin=use_mapped&&priority.high&&seconds<=10;
+        const bool precision=!notify&&profile==WaveProfile::precision;
         const double ring_duration=double(ring.ActualBufferSize)/w.nAvgBytesPerSec;
-        const double base_poll=profile==WaveProfile::event_watchdog?
+        const double base_poll=precision?std::min(.0005,ring_duration/8.0):profile==WaveProfile::event_watchdog?
             std::min(.001,ring_duration/4.0):
             (use_mapped?mapped_poll_interval(ring.ActualBufferSize,w.nAvgBytesPerSec):std::min(.001,ring_duration/8.0));
         const double packet_poll=count_poll_interval(ring.ActualBufferSize/2,w.nAvgBytesPerSec);
         const double poll_seconds=p.capture||!notify?base_poll:std::min(base_poll,packet_poll);
-        const double spin_tail=can_spin&&profile==WaveProfile::hybrid?std::min(.00006,poll_seconds*.30):0;
+        const double spin_tail=precision&&priority.high?std::min(.00020,poll_seconds*.4):can_spin&&profile==WaveProfile::hybrid?std::min(.00006,poll_seconds*.30):0;
         const bool mapped_spin=can_spin&&profile==WaveProfile::spin_affinity;
         const auto poll_interval=std::chrono::duration_cast<RtClock::duration>(std::chrono::duration<double>(poll_seconds));
         const auto tail_interval=std::chrono::duration_cast<RtClock::duration>(std::chrono::duration<double>(spin_tail));
@@ -311,8 +312,8 @@ ActiveResult active_trial(const Filter& filter,const CandidatePin& p,unsigned re
         if(notify)ResetEvent(s.notification.h);
         const bool lead_enabled=lead_analysis&&!notify&&!p.capture;
         CyclicLeadPlanner lead{ring.ActualBufferSize,w.nAvgBytesPerSec,w.nBlockAlign};
-        std::vector<double> reserved_ms,guard_ms;
-        if(lead_enabled){reserved_ms.reserve(size_t(seconds)*2000);guard_ms.reserve(size_t(seconds)*2000);}
+        std::vector<double> reserved_ms,guard_ms,lead_intervals,lead_queries;
+        if(lead_enabled){reserved_ms.reserve(size_t(seconds)*5000);guard_ms.reserve(size_t(seconds)*5000);lead_intervals.reserve(size_t(seconds)*5000);lead_queries.reserve(size_t(seconds)*5000);}
         auto run_begin=RtClock::now();
         r=s.transition(KSSTATE_RUN);if(!r.ok)return finish("run",r.error);
         result.started=true;result.start=RtClock::now();
@@ -355,6 +356,7 @@ ActiveResult active_trial(const Filter& filter,const CandidatePin& p,unsigned re
             }
         };
         bool lead_supported=true;
+        double previous_lead_begin=-1;
         auto sample_lead=[&](){
             if(!lead_enabled||!lead_supported)return;
             KSAUDIO_POSITION pos{};
@@ -362,6 +364,12 @@ ActiveResult active_trial(const Filter& filter,const CandidatePin& p,unsigned re
             auto lr=s.io.get(s.pin.h,KSPROPSETID_Audio,KSPROPERTY_AUDIO_POSITION,pos);
             auto end=RtClock::now();
             uint64_t reserved=0,guard=0;
+            double at=time_since_run(begin);
+            if(lead_queries.size()<lead_queries.capacity())
+                lead_queries.push_back(std::chrono::duration<double,std::milli>(end-begin).count());
+            if(previous_lead_begin>=0&&lead_intervals.size()<lead_intervals.capacity())
+                lead_intervals.push_back((at-previous_lead_begin)*1000);
+            previous_lead_begin=at;
             if(!lr.ok||lr.bytes<sizeof(pos)){++lead.query_errors;lead.reject();if(!lead.valid&&unsupported_property(lr.error))lead_supported=false;return;}
             if(lead.add(pos.PlayOffset,pos.WriteOffset,time_since_run(begin),time_since_run(end),reserved,guard)){
                 if(reserved_ms.size()<reserved_ms.capacity()){
@@ -461,7 +469,10 @@ ActiveResult active_trial(const Filter& filter,const CandidatePin& p,unsigned re
                 sample_cursor();
                 sample_lead();
                 if(cursor.advanced>before)last_progress=RtClock::now();
-                next_poll=RtClock::now()+poll_interval;
+                if(precision||mapped_spin){
+                    next_poll+=poll_interval;
+                    if(next_poll<=RtClock::now())next_poll=RtClock::now()+poll_interval;
+                }else next_poll=RtClock::now()+poll_interval;
                 if(timer_ok)timer_ok=arm_poll(next_poll);
             }
             if(use_mapped&&position_errors)break;
@@ -579,6 +590,11 @@ ActiveResult active_trial(const Filter& filter,const CandidatePin& p,unsigned re
              <<",\"play_invalid\":"<<lead.play.invalid<<",\"write_invalid\":"<<lead.write.invalid
              <<",\"max_pair_gap_ms\":"<<number(lead.play.max_gap*1000)
              <<",\"max_pair_query_ms\":"<<number(lead.play.max_query*1000)
+             <<",\"pair_query_p95_ms\":"<<number(percentile(lead_queries,.95))
+             <<",\"pair_interval_p50_ms\":"<<number(percentile(lead_intervals,.5))
+             <<",\"pair_interval_p95_ms\":"<<number(percentile(lead_intervals,.95))
+             <<",\"pair_interval_p99_ms\":"<<number(percentile(lead_intervals,.99))
+             <<",\"pair_interval_max_ms\":"<<number(percentile(lead_intervals,1))
              <<",\"reserved_lead_min_ms\":"<<number(percentile(reserved_ms,0))
              <<",\"reserved_lead_p50_ms\":"<<number(percentile(reserved_ms,.5))
              <<",\"reserved_lead_p95_ms\":"<<number(percentile(reserved_ms,.95))
@@ -589,12 +605,12 @@ ActiveResult active_trial(const Filter& filter,const CandidatePin& p,unsigned re
             bool first_target=true;
             for(const auto& t:lead.targets){
                 if(!first_target)o<<",";first_target=false;
-                bool candidate=trace&&t.eligible==lead.valid&&!t.blocked&&!t.rebases;
+                bool candidate=trace&&t.eligible==lead.valid&&!t.blocked&&!t.rebases&&!t.deadline_misses;
                 o<<"{\"target_ms\":"<<t.ms<<",\"eligible_pairs\":"<<t.eligible<<",\"blocked_pairs\":"<<t.blocked
-                 <<",\"shadow_rebases\":"<<t.rebases<<",\"shadow_gap_bytes\":"<<t.gap_bytes
+                 <<",\"modeled_reserved_boundary_misses\":"<<t.deadline_misses<<",\"shadow_rebases\":"<<t.rebases<<",\"shadow_gap_bytes\":"<<t.gap_bytes
                  <<",\"planned_bytes\":"<<t.planned_bytes<<",\"shadow_candidate\":"<<(candidate?"true":"false")<<"}";
             }
-            o<<"],\"note\":\"Read-only shadow planning; guard is observed query envelope plus 0.5 ms, not a certified hardware write boundary. No live writes or latency measurement.\"}";
+            o<<"],\"note\":\"Read-only shadow planning; guard is current query duration plus 0.5 ms; observed service intervals are reported separately, not a certified hardware write boundary. No live writes or latency measurement.\"}";
         }
         o<<",\"elapsed_seconds\":"<<number(elapsed)<<",\"mmcss_high\":"<<(priority.high?"true":"false")
          <<",\"audio_thread_cpu_percent_one_logical_processor\":"<<number(cpu_end>=cpu_start&&elapsed>0?

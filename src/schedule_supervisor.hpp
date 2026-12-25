@@ -152,7 +152,7 @@ inline std::string wavert_supervised(const Endpoint& mic,const Endpoint& hp,int 
         return end!=std::string::npos&&r.json.substr(0,end).ends_with(",\"active_safe_to_continue\":true");
     };
     int best_capture=-1,best_capture_exploratory=-1;
-    bool unsafe=false,plain_verified=false,lead_verified=false;
+    bool unsafe=false,plain_verified=false,lead_verified=false,precision_verified=false,spin_verified=false,large_verified=false;
     bool cap_verified[4]={};
     WaveProfile cap_profiles[4]={};
     WaveProfile capture_profile=WaveProfile::hybrid;
@@ -172,6 +172,30 @@ inline std::string wavert_supervised(const Endpoint& mic,const Endpoint& hp,int 
     if(!unsafe){
         auto lead=run_safe("render_plain_cyclic_shadow_lead_pcm16",plain_lead_stage,std::max(10,seconds));
         lead_verified=pass(lead)&&!unsafe;
+    }
+    if(plain_verified&&!unsafe){
+        auto r=run_safe("render_precision_shadow_lead_pcm16",precision_lead_stage,std::max(10,seconds));
+        precision_verified=pass(r)&&!unsafe;
+        if(!unsafe){
+            r=run_safe("render_spin_shadow_lead_pcm16",spin_lead_stage,10);
+            spin_verified=pass(r)&&!unsafe;
+        }
+    }
+    bool mixed_strict=false,mixed_functional=false,mixed_long_functional=false;
+    if(plain_verified&&!unsafe){
+        auto r=run_safe("wasapi_capture_native_render_precision",wasapi_precision_stage,10);
+        mixed_strict=pass(r)&&!unsafe;
+        mixed_functional=(pass(r)||exploratory(r))&&!unsafe;
+        if(!unsafe){
+            auto lr=run_safe("wasapi_capture_native_render_watchdog_reliability",wasapi_watchdog_stage,std::max(20,seconds));
+            mixed_long_functional=(pass(lr)||exploratory(lr))&&!unsafe;
+            mixed_strict=mixed_strict||(pass(lr)&&!unsafe);
+        }
+        if(spin_verified&&!unsafe){
+            auto sr=run_safe("wasapi_capture_native_render_spin_control",wasapi_spin_stage,10);
+            mixed_functional=mixed_functional||((pass(sr)||exploratory(sr))&&!unsafe);
+            mixed_strict=mixed_strict||(pass(sr)&&!unsafe);
+        }
     }
     for(int i=0;i<4&&!unsafe;i++){
         auto label=std::string("capture_")+sizes[i];
@@ -194,7 +218,7 @@ inline std::string wavert_supervised(const Endpoint& mic,const Endpoint& hp,int 
             best_capture_exploratory=i;capture_profile=candidate_profile;
         }else break;
     }
-    bool direct_pair=false,long_pair=false;
+    bool direct_pair=false,long_pair=false,large_duplex_verified=false;
     int pair_capture=-1;
     if(best_capture>=0&&plain_verified&&!unsafe){
         // Only strictly verified capture sizes are retried. Render always
@@ -218,7 +242,15 @@ inline std::string wavert_supervised(const Endpoint& mic,const Endpoint& hp,int 
             long_pair=pass(r)&&!unsafe;
         }
     }
-    bool fallback=!direct_pair;
+    if(!direct_pair&&plain_verified&&!unsafe){
+        auto r=run_safe("capture_larger_ring_control",large_capture_stage,seconds);
+        large_verified=pass(r)&&!unsafe;
+        if(large_verified&&!unsafe){
+            auto lr=run_safe("native_duplex_larger_ring_precision_reliability",large_duplex_stage,std::max(20,seconds));
+            large_duplex_verified=pass(lr)&&!unsafe;
+        }
+    }
+    bool fallback=!direct_pair&&!large_duplex_verified&&!mixed_long_functional;
     if(fallback&&!unsafe)run("wasapi_exclusive_high_mmcss_fallback",1,std::max(10,seconds),L"--schedule-stage");
     const int frames[]={240,96,48,24};
     o<<"],\"best_capture_requested_frames\":"<<(best_capture<0?"null":std::to_string(frames[best_capture]))
@@ -228,6 +260,13 @@ inline std::string wavert_supervised(const Endpoint& mic,const Endpoint& hp,int 
       <<",\"plain_cyclic_pcm16_control_verified\":"<<(plain_verified?"true":"false")
       <<",\"plain_cyclic_pcm24in32_control_verified\":null"
       <<",\"plain_cyclic_lead_stream_verified\":"<<(lead_verified?"true":"false")
+      <<",\"precision_render_stream_verified\":"<<(precision_verified?"true":"false")
+      <<",\"spin_render_stream_verified\":"<<(spin_verified?"true":"false")
+      <<",\"wasapi_native_short_functional\":"<<(mixed_functional?"true":"false")
+      <<",\"wasapi_native_strict_any\":"<<(mixed_strict?"true":"false")
+      <<",\"wasapi_native_long_watchdog_functional\":"<<(mixed_long_functional?"true":"false")
+      <<",\"larger_capture_control_verified\":"<<(large_verified?"true":"false")
+      <<",\"larger_native_duplex_verified\":"<<(large_duplex_verified?"true":"false")
       <<",\"best_plain_render_requested_frames\":"<<(plain_verified?"480":"null")
       <<",\"verified_duplex_longer_low_cpu_profile\":"<<(long_pair?"true":"false")
       <<",\"verified_duplex\":"<<(direct_pair?"true":"false")
@@ -237,7 +276,7 @@ inline std::string wavert_supervised(const Endpoint& mic,const Endpoint& hp,int 
       <<",\"stopped_allocation_sweep_skipped\":true"
       <<",\"direct_trials_stopped_for_safety\":"<<(unsafe?"true":"false")
       <<",\"wasapi_fallback_attempted\":"<<(fallback&&!unsafe?"true":"false")
-      <<",\"note\":\"Diagnostic only: validated read-only position register or IOCTL, capture packet metadata and silent render, no recorded/monitored voice or game audio. Plain PCM16 cyclic playback seeds mixed duplex only after a verified control, with notification capture from a strictly verified size. Paired driver cursors and shadow targets are separate from stream progression; no live PCM writes. Longer hybrid test is separately graded. Buffer duration is not acoustic latency. No new driver or system configuration changes.\"}";
+      <<",\"note\":\"Diagnostic only: validated read-only position register or IOCTL, capture packet metadata and silent render, no recorded/monitored voice or game audio. Mixed WASAPI capture discards all PCM; its functional and strict outcomes are distinct from native duplex. Plain PCM16 cyclic playback seeds mixed duplex only after a verified control, with notification capture from a strictly verified size. Paired driver cursors and shadow targets are separate from stream progression; no live PCM writes. Longer hybrid test is separately graded. Buffer duration is not acoustic latency. No new driver or system configuration changes.\"}";
     return o.str();
 }
 
