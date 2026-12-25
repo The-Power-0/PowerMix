@@ -2,7 +2,35 @@
 
 **Native Windows audio control and ultra-low-latency LAN voice — without additional hardware.**
 
-## v0.1.0 — Latency Lab
+## v0.1.1 — Advanced Latency Lab
+
+This release is a controlled experiment for the Realtek 10 ms shared / advertised 3 ms exclusive period found on the Lenovo and Acer. Start with the Lenovo. It is not yet a LAN voice client.
+
+### First test: exclusive and simultaneous diagnostics
+
+1. Close CS2, Mumble, media players, and other programs using your headset. Plug in the EPOS H3. Set your headset microphone and headphones to 48 kHz if convenient (PowerMix does not change their settings).
+2. Run PowerMix.exe, choose **6 — Advanced mic + headphones**.
+3. Select **Microphone (Realtek(R) Audio)** and **Headphones (Realtek(R) Audio)** in that order. Do not choose Microphone Array. Type YES; use 5 seconds per run initially.
+4. Wait for the report. Exclusive trials temporarily reserve the device. No audible test tone or microphone monitoring occurs. Other audio may be interrupted. Repeat with 30 seconds per run under representative CPU load if desired; CS2 cannot play directly to an exclusively owned headphone endpoint.
+5. Send the advanced JSON report privately. A failed mode is recorded and the application releases its streams before proceeding.
+
+The format matrix queries mono/stereo capture and stereo render at 48/44.1/96 kHz, PCM16/24/32, 24-valid-in-32, and float32 (standard/extensible as applicable). It also queries shared minimum periods for Other, Communications, GameChat and GameMedia categories, with and without raw mode. Exclusive trials actually initialize event-driven WASAPI and stream at the advertised minimum and longer candidate periods, including buffer-alignment retry. Search is bounded to three started trials per rate per endpoint, taking the first strict stable candidate per rate. Paired tests compare standard shared, raw shared, exclusive capture/shared render, shared capture/exclusive render, and exclusive duplex using the first stable exclusive candidate. Period, sample rate, buffer size, driver latency, callback timing, capture packet age, timestamps and starvation indicators are exported. Strict stable is intentionally conservative; a late callback is an indicator, not a proven hardware dropout. Driver and buffer figures are NOT an acoustic latency measurement.
+
+### Second test: experimental game audio bridge (optional)
+
+Only use after completing the silent diagnostics. The bridge forwards actual stereo game audio from an **existing** VB-Audio CABLE Output recording endpoint into a physical headphones endpoint opened in WASAPI exclusive mode. No new driver is installed, no Windows defaults are changed, and no code is injected into CS2. Use the Lenovo's installed cable.
+
+1. Lower your headset volume. Make sure Windows **Listen to this device** is OFF for CABLE Output and the microphone. Stop Mumble and other software using the endpoints.
+2. In Windows Settings > System > Sound > Volume mixer, set CS2's output to **CABLE Input (VB-Audio Virtual Cable)** (or select CABLE Input in the game if available). Do not change the system default unless you intend all system audio to go through the bridge. If CS2 cannot switch live, restart the game.
+3. In PowerMix choose **7**, select physical headphones, physical microphone, then **CABLE Output**. The cable recording endpoint must be stereo PCM/float at 48 or 44.1 kHz; its sample rate must match an exclusive stereo playback format. Prefer 48 kHz. Start at 20% gain and 60 seconds. Type YES.
+4. Play in an offline practice session during the timed test. Check positioning, clicks, dropouts, and perceived responsiveness. The microphone is simultaneously opened (exclusive where initialization succeeds; shared fallback) and discarded, never mixed locally. A missing microphone stream is explicitly reported.
+5. When the test ends, restore CS2 output to your Realtek headphones. If you stop early with Ctrl+C, the process exits and releases its devices; the in-progress report is not saved.
+
+The prototype has a single event-driven MMCSS audio thread and bounded stereo FIFO. It does not block the physical render stream waiting for game audio. Overflows drop oldest frames; underruns render silence. There is no resampler or smooth clock-drift controller in this build. The report contains selected periods, bridge queue peak, dropped/missing frames, capture packet age and callback timing. These are software indicators, not input-to-ear CS2 latency. Exclusive playback is experimental: if no matching format initializes, the test reports failure without changing Windows routing. Restore the game output yourself. No voice engine, custom virtual driver, automatic CS2 routing, or acoustic latency guarantee yet.
+
+CLI: `PowerMix.exe --advanced MIC_INDEX HEADPHONE_INDEX [SECONDS]` (explicit command opens exclusive streams; scan first).
+
+## v0.1.0 — Original Latency Lab (still available)
 
 The first milestone is diagnostic only. PowerMix measures the existing sound device and network before we build the voice engine. It does not replace Mumble yet, route audio through a virtual device, or force low-latency settings on other applications.
 
@@ -42,7 +70,7 @@ Switch roles for the reverse direction. The temporary listener binds only to the
 - Shared-mode native mix sample rate, channels, container bits.
 - Supported minimum, default, fundamental and maximum engine periods in frames and milliseconds, along with the instantaneous current engine period.
 - Raw mode query success/failure, and actual stream initialization results. Raw mode is a request, not proof that every driver or hardware stage has zero processing.
-- Native driver device periods and exclusive-mode PCM16 48 kHz format support; these are capability queries only. We deliberately do not take exclusive ownership of a headset that CS2 may be using.
+- Native driver device periods and exclusive-mode PCM16 48 kHz format support; these are capability queries only in the original scan/probe options. Option 6 separately performs explicit exclusive tests.
 - Actual shared-mode requested versus current period, allocated buffer, maximum stream latency reported by the driver, callback timing and timeout counts.
 - Capture discontinuities and timestamp errors, render zero-padding observations (possible starvation, not definitive glitch counts), test-thread CPU time, optional device-clock-versus-QPC estimate.
 - UDP round-trip percentiles, packet loss and successive RTT variation. One-way latency is **not** measured by dividing RTT; asymmetric paths are possible.
@@ -50,7 +78,7 @@ Switch roles for the reverse direction. The temporary listener binds only to the
 
 **A successful minimum-period test is a candidate, not a latency guarantee.** Windows may report a supported period that fails to initialize due to another active client or driver behavior, or may select a different current period. The stable-candidate flag requires matching requested and active period, sample transfer and no observed timeouts/discontinuities/zero-padding indicators during that test. Tests use silence on playback and discard microphone samples immediately. No mic audio is monitored, persisted or transmitted.
 
-The test opens one endpoint at a time; it does not validate full-duplex voice performance, DPC/ISR timing, game frame times or real analog-to-analog latency. Short samples cannot establish long-term stability. Repeat under representative load. Shared audio-engine period requests may temporarily affect other applications using the same endpoint; stop if you hear glitches. No permanent device, enhancement or sample-rate settings are modified.
+The original option 2 test opens one endpoint at a time; it does not validate full-duplex voice performance, DPC/ISR timing, game frame times or real analog-to-analog latency. Short samples cannot establish long-term stability. Repeat under representative load. Shared audio-engine period requests may temporarily affect other applications using the same endpoint; stop if you hear glitches. No permanent device, enhancement or sample-rate settings are modified.
 
 ### Acoustic comparison (optional)
 
@@ -75,6 +103,7 @@ The portable core tests also compile on Linux (the application requires Windows)
 | Milestone | Focus |
 | --- | --- |
 | 0.1.0 | Latency Lab, device discovery, shared-mode tests, LAN diagnostics |
+| 0.1.1 | Advanced exclusive and paired tests, experimental VB-Cable bridge |
 | 0.2.0 | Direct peer-to-peer PCM voice, secure transport, shared playback |
 | 0.3.0 | Adaptive buffering, packet loss handling, clock drift correction |
 | 0.4.0 | Same-room acoustic synchronization and measured end-to-end validation |
@@ -90,3 +119,4 @@ Core principles: no mandatory audio routing, no custom kernel drivers, event-dri
 - [GetStreamLatency](https://learn.microsoft.com/en-us/windows/win32/api/audioclient/nf-audioclient-iaudioclient-getstreamlatency)
 
 MIT — see LICENSE.
+

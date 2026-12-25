@@ -1,4 +1,5 @@
 #include "audio.hpp"
+#include "advanced.hpp"
 #include "network.hpp"
 #include "core.hpp"
 #include <windows.h>
@@ -19,18 +20,20 @@ void banner(){
     HANDLE h=GetStdHandle(STD_OUTPUT_HANDLE);CONSOLE_SCREEN_BUFFER_INFO c{};
     bool console=GetConsoleScreenBufferInfo(h,&c)!=0;
     if(console)SetConsoleTextAttribute(h,FOREGROUND_RED|FOREGROUND_INTENSITY);
-    std::cout<<"POWERMIX  |  LATENCY LAB  v0.1.0\n";
+    std::cout<<"POWERMIX  |  ADVANCED LATENCY LAB  v0.1.1\n";
     if(console)SetConsoleTextAttribute(h,c.wAttributes);
     std::cout<<"Measure first. Optimize second.\n\n";
 }
 void help(){
-    std::cout<<"PowerMix 0.1.0 - native Windows audio and LAN diagnostics\n"
+    std::cout<<"PowerMix 0.1.1 - native Windows audio and LAN diagnostics\n"
              <<"  PowerMix.exe                 Interactive diagnostic menu\n"
              <<"  PowerMix.exe --scan          Query all active audio endpoints (no streams)\n"
              <<"  PowerMix.exe --probe INDEX [SECONDS]  Run explicit four-mode audio benchmark\n"
              <<"  PowerMix.exe --listen LOCAL_IPV4 [SECONDS]  Temporary LAN UDP echo listener\n"
              <<"  PowerMix.exe --ping PEER_IPV4  100 UDP round-trip probes\n"
              <<"  PowerMix.exe --correlate FILE.wav  Estimate delay between L/reference and R/received\n"
+             <<"  PowerMix.exe --advanced MIC HEADPHONES [SECONDS]  Exclusive and paired diagnostics\n"
+             <<"  Interactive option 7: opt-in VB-Cable game bridge (audible)\n"
              <<"  PowerMix.exe --self-test      Portable logic smoke test\n"
              <<"  PowerMix.exe --help           Show commands\n"
              <<"Probe length: 1-120 seconds per mode (default 5); listener: 10-600 seconds (default 120).\n"
@@ -76,7 +79,7 @@ void report(const std::string& kind,const std::string& data) {
     auto sub=std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count()%1000;
     std::ostringstream name;name<<"PowerMix-report-"<<kind<<"-"<<std::put_time(&utc,"%Y%m%dT%H%M%S")<<"-"<<sub<<"Z.json";
     std::ostringstream date;date<<std::put_time(&utc,"%Y-%m-%dT%H:%M:%SZ");
-    auto json=pretty("{\"version\":\"0.1.0\",\"kind\":"+pm::q(kind)+",\"utc\":"+pm::q(date.str())+",\"result\":"+data+"}");
+    auto json=pretty("{\"version\":\"0.1.1\",\"kind\":"+pm::q(kind)+",\"utc\":"+pm::q(date.str())+",\"result\":"+data+"}");
     std::cout<<json<<"\n";
     std::ofstream out(name.str(),std::ios::binary);
     if(!out)throw std::runtime_error("Unable to write report in current folder");
@@ -101,10 +104,22 @@ void probe(const std::vector<pm::Endpoint>& eps,int index,int seconds) {
     else std::cout<<"Only silence is rendered; shared mode allows existing audio to continue.\n";
     report("probe",pm::probe_audio(ep,seconds));
 }
+const pm::Endpoint& select_endpoint(const std::vector<pm::Endpoint>& eps,const wchar_t* prompt,bool capture) {
+    auto i=bounded(ask(prompt),1,int(eps.size()));
+    const auto& ep=eps[size_t(i-1)];
+    if(ep.capture!=capture)throw std::runtime_error(capture?"Select a capture device":"Select a playback device");
+    std::cout<<"Selected: "<<ep.name<<"\n";
+    return ep;
+}
+void advanced(const pm::Endpoint& mic,const pm::Endpoint& headphones,int seconds){
+    std::cout<<"Exclusive tests temporarily reserve audio devices. Close other audio apps for the first run.\n"
+             <<"Mic samples discarded; headphones play silence. Tests may take several minutes.\n"<<std::flush;
+    report("advanced",pm::advanced_audio(mic,headphones,seconds));
+}
 void menu() {
     for(;;) {
         std::cout<<"\n1  Scan audio devices\n2  Test a selected audio device\n3  Listen for LAN benchmark\n"
-                 <<"4  Send LAN benchmark\n5  Analyze stereo acoustic recording\n0  Exit\n";
+                 <<"4  Send LAN benchmark\n5  Analyze stereo acoustic recording\n6  Advanced mic + headphones (exclusive and shared)\n7  Experimental VB-Cable game bridge + mic\n0  Exit\n";
         try {
             auto choice=ask(L"Select: ");
             if(choice==L"0")return;
@@ -118,6 +133,24 @@ void menu() {
                 auto s=ask(L"Listen seconds [120]: ");pm::listen_lan(ip,s.empty()?120:bounded(s,10,600));
             } else if(choice==L"4")report("lan",pm::ping_lan(ascii(ask(L"Other PC Ethernet IPv4: "))));
             else if(choice==L"5")correlation(std::filesystem::path(ask(L"Stereo PCM16 WAV path: ")));
+            else if(choice==L"6"){
+                auto eps=pm::endpoints();list_audio(eps);if(eps.empty())continue;
+                const auto& mic=select_endpoint(eps,L"Headset microphone number: ",true);
+                const auto& hp=select_endpoint(eps,L"Headphones number: ",false);
+                auto sec=ask(L"Seconds per successful stream trial [5]: ");
+                if(ask(L"Exclusive mode temporarily locks these devices. Type YES to proceed: ")==L"YES")
+                    advanced(mic,hp,sec.empty()?5:bounded(sec,1,60));
+            }else if(choice==L"7"){
+                auto eps=pm::endpoints();list_audio(eps);if(eps.empty())continue;
+                const auto& hp=select_endpoint(eps,L"Physical headphones number: ",false);
+                const auto& mic=select_endpoint(eps,L"Physical headset microphone number: ",true);
+                const auto& cable=select_endpoint(eps,L"CABLE Output recording endpoint number: ",true);
+                auto sec=ask(L"Bridge duration in seconds [60]: ");
+                auto gain=ask(L"Output gain percent [20, maximum 100]: ");
+                std::cout<<"Manually select CABLE Input in CS2/Windows app audio routing. Disable Windows Listen to this device.\n";
+                if(ask(L"Audible game audio, exclusive headphones; type YES to start: ")==L"YES")
+                    report("bridge",pm::bridge_audio(cable,hp,mic,sec.empty()?60:bounded(sec,5,300),gain.empty()?20:bounded(gain,0,100)));
+            }
             else std::cout<<"Unknown choice.\n";
         } catch(const std::exception& e){if(!std::wcin)return;std::cerr<<"Error: "<<e.what()<<"\n";}
     }
@@ -137,6 +170,12 @@ int wmain(int argc,wchar_t** argv) {
         else if(cmd==L"--probe"&&(argc==3||argc==4)){
             COM com;auto eps=pm::endpoints();probe(eps,bounded(argv[2],1,10000),argc==4?bounded(argv[3],1,120):5);
         }
+        else if(cmd==L"--advanced"&&(argc==4||argc==5)){
+            COM com;auto eps=pm::endpoints();list_audio(eps);
+            if(eps.empty())throw std::runtime_error("No endpoints");
+            int m=bounded(argv[2],1,int(eps.size())),r=bounded(argv[3],1,int(eps.size()));
+            advanced(eps[size_t(m-1)],eps[size_t(r-1)],argc==5?bounded(argv[4],1,60):5);
+        }
         else if(cmd==L"--listen"&&(argc==3||argc==4))pm::listen_lan(ascii(argv[2]),argc==4?bounded(argv[3],10,600):120);
         else if(cmd==L"--ping"&&argc==3)report("lan",pm::ping_lan(ascii(argv[2])));
         else if(cmd==L"--correlate"&&argc==3)correlation(std::filesystem::path(argv[2]));
@@ -144,3 +183,4 @@ int wmain(int argc,wchar_t** argv) {
         return 0;
     } catch(const std::exception& e){std::cerr<<"Error: "<<e.what()<<"\n";return 1;}
 }
+

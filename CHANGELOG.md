@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.1 — Advanced Latency Lab
+
+- Real exclusive-mode initialization, aligned-buffer retry and native PCM/float format matrix at 44.1/48/96 kHz.
+- Simultaneous microphone and headphone stability checks across shared, raw, hybrid and exclusive-duplex configurations.
+- Experimental existing VB-Cable game routing to exclusive physical output, optional shared microphone fallback, bounded stereo queue and conservative gain default.
+- Callback, capture packet age, queue, and stream diagnostics. No acoustic latency or CS2 frame-time measurement is claimed.
+- Original device scan, LAN diagnostic and correlation retained. No custom drivers, voice transport, permanent routing changes or microphone monitoring.
+
 ## 0.1.0 — Latency Lab
 
 - Native C++20 Windows console diagnostic with an interactive menu and CLI.
@@ -10,3 +18,4 @@
 - Portable logic tests and Windows x64 build workflow.
 
 Not a voice client yet; hardware and acoustic latency require machine testing.
+

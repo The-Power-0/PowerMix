@@ -1,4 +1,5 @@
 #include "core.hpp"
+#include "bridge.hpp"
 #include <iostream>
 #include <random>
 int main() {
@@ -20,6 +21,12 @@ int main() {
         require(!pm::correlate(s).reliable,"silent recording rejected");
         std::istringstream bad("broken");
         try {pm::read_wav(bad);return 2;}catch(const std::runtime_error&){}
+        pm::BridgeQueue queue(2);
+        queue.push({1,2});queue.push({3,4});queue.push({5,6});
+        require(queue.count==2&&queue.dropped==1&&queue.peak==2,"bounded queue overflow");
+        require(queue.pop()==pm::StereoFrame{3,4}&&queue.pop()==pm::StereoFrame{5,6},"stereo FIFO order");
+        require(queue.pop()==pm::StereoFrame{}&&queue.missing==1,"underflow renders silence");
         std::cout<<"Core tests passed\n"; return 0;
     } catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }
+

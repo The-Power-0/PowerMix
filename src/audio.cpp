@@ -1,4 +1,10 @@
 #include "audio.hpp"
+#include "advanced.hpp"
+#include "bridge.hpp"
+#include <ks.h>
+#include <ksmedia.h>
+#include <cstring>
+#include <array>
 #include "core.hpp"
 #include <windows.h>
 #include <mmdeviceapi.h>
@@ -36,12 +42,12 @@ ComPtr<IMMDeviceEnumerator> enumerator() {
     check(CoCreateInstance(__uuidof(MMDeviceEnumerator),nullptr,CLSCTX_ALL,IID_PPV_ARGS(p.GetAddressOf())),"Audio device enumeration");
     return p;
 }
-ComPtr<IAudioClient3> client_for(const Endpoint& ep,bool raw) {
+ComPtr<IAudioClient3> client_for(const Endpoint& ep,bool raw, AUDIO_STREAM_CATEGORY category=AudioCategory_Other) {
     auto en=enumerator(); ComPtr<IMMDevice> dev;
     check(en->GetDevice(ep.id.c_str(),dev.GetAddressOf()),"GetDevice");
     ComPtr<IAudioClient3> c;
     check(dev->Activate(__uuidof(IAudioClient3),CLSCTX_ALL,nullptr,reinterpret_cast<void**>(c.GetAddressOf())),"Activate IAudioClient3");
-    AudioClientProperties p{};p.cbSize=sizeof(p);p.bIsOffload=FALSE;p.eCategory=AudioCategory_Other;
+    AudioClientProperties p{};p.cbSize=sizeof(p);p.bIsOffload=FALSE;p.eCategory=category;
     p.Options=raw?AUDCLNT_STREAMOPTIONS_RAW:AUDCLNT_STREAMOPTIONS_NONE;
     check(c->SetClientProperties(&p),raw?"Set raw properties":"Set client properties");
     return c;
@@ -231,3 +237,5 @@ std::string probe_audio(const Endpoint& ep,int seconds){
     o<<"]}";return o.str();
 }
 }
+
+#include "advanced.inc"
