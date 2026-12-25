@@ -1,0 +1,28 @@
+#pragma once
+#include <algorithm>
+#include <cmath>
+namespace pm {
+struct MixStereo { float left = 0.0f; float right = 0.0f; };
+inline float mix_sample(float x) noexcept { return std::isfinite(x) ? std::clamp(x, -1.0f, 1.0f) : 0.0f; }
+// Per-frame, allocation-free mixer. All methods must run on the audio thread.
+class MixProcessor {
+public:
+  // balance: -1 = game only, 0 = both, +1 = chat only.
+  void set_balance(float b) noexcept { b = std::isfinite(b) ? std::clamp(b, -1.0f, 1.0f) : 0.0f; game_target_ = 1.0f - std::max(0.0f, b); chat_target_ = 1.0f + std::min(0.0f, b); }
+  void set_mic_gain(float g) noexcept { mic_target_ = std::isfinite(g) ? std::clamp(g, 0.0f, 2.0f) : 0.0f; }
+  void set_muted(bool muted) noexcept { muted_ = muted; }
+  MixStereo mix(MixStereo game, float chat) noexcept {
+        game_gain_ += (game_target_ - game_gain_) / 240.0f; chat_gain_ += (chat_target_ - chat_gain_) / 240.0f;
+        chat = mix_sample(chat);
+        return {mix_sample(mix_sample(game.left) * game_gain_ + chat * chat_gain_), mix_sample(mix_sample(game.right) * game_gain_ + chat * chat_gain_)};
+  }
+  float microphone(float sample) noexcept {
+        mic_gain_ += (mic_target_ - mic_gain_) / 240.0f;
+        return muted_ ? 0.0f : mix_sample(mix_sample(sample) * mic_gain_);
+  }
+private:
+  float game_gain_ = 1.0f, chat_gain_ = 1.0f, mic_gain_ = 1.0f;
+  float game_target_ = 1.0f, chat_target_ = 1.0f, mic_target_ = 1.0f;
+  bool muted_ = false;
+};
+}
