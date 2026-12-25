@@ -18,7 +18,7 @@ void voice_capture_worker(const Endpoint& ep,VoiceState& s,void* wake){
         s.capture_ms=ms(stream->frames,voice_rate);s.capture_ready=true;
         if(!voice_wait_ready(s))return;
         Mmcss priority;voice_high_priority(priority);stream->start();
-        VoiceBlock packet;unsigned offset=0;bool seen=false;auto last_capture=Clock::now();
+        VoiceBlock packet;unsigned offset=0;uint64_t epoch=0;bool seen=false;auto last_capture=Clock::now();
         while(!s.stop.load()){
             auto wait=WaitForSingleObject(stream->event.h,100);
             if(wait==WAIT_TIMEOUT){if(Clock::now()-last_capture>std::chrono::seconds(1))throw std::runtime_error("Voice microphone stalled");continue;}
@@ -29,7 +29,10 @@ void voice_capture_worker(const Endpoint& ep,VoiceState& s,void* wake){
             check(hr,"Voice capture GetBuffer");
             if(seen&&(flags&AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY)){++s.capture_discontinuities;offset=0;}
             seen=true;if(n)last_capture=Clock::now();
-            for(UINT32 i=0;i<n;i++){
+            bool live=s.connected.load();
+            auto current_epoch=s.epoch.load();
+            if(!live||epoch!=current_epoch){offset=0;packet.seq=0;epoch=current_epoch;}
+            for(UINT32 i=0;live&&i<n;i++){
                 float v=0;
                 if(data&&!(flags&AUDCLNT_BUFFERFLAGS_SILENT)&&!s.muted.load(std::memory_order_relaxed)){
                     auto* p=data+size_t(i)*fmt->nBlockAlign;v=decode(p,fmt);
@@ -37,7 +40,7 @@ void voice_capture_worker(const Endpoint& ep,VoiceState& s,void* wake){
                 }
                 packet.pcm[offset++]=int16_t(std::clamp(std::lround(v*32767.f),-32768L,32767L));
                 if(offset==voice_frames){
-                    packet.local_time_us=voice_now_us();
+                    packet.local_time_us=voice_now_us();packet.epoch=epoch;
                     if(!s.outgoing.push(packet))++s.capture_drop;else SetEvent(static_cast<HANDLE>(wake));
                     ++packet.seq;offset=0;
                 }
@@ -59,20 +62,22 @@ void voice_render_worker(const Endpoint& ep,VoiceState& s,bool stable,unsigned g
         {std::lock_guard<std::mutex> l(s.mutex);s.render_format=stream->info();}
         s.render_ms=ms(stream->frames,voice_rate);s.render_ready=true;
         if(!voice_wait_ready(s))return;
-        VoicePlayout playout(std::clamp((stream->frames+voice_frames-1)/voice_frames+1,stable?3u:2u,4u));VoiceRateAdapter rate_adapter;Mmcss priority;voice_high_priority(priority);stream->start();auto last_render=Clock::now();
+        VoicePlayout playout(std::clamp((stream->frames+voice_frames-1)/voice_frames+1,stable?3u:2u,4u));VoiceRateAdapter rate_adapter;Mmcss priority;voice_high_priority(priority);stream->start();auto last_render=Clock::now();uint64_t epoch=0;
         while(!s.stop.load()){
             auto wait=WaitForSingleObject(stream->event.h,100);
             if(wait==WAIT_TIMEOUT){++s.render_waits;if(Clock::now()-last_render>std::chrono::seconds(1))throw std::runtime_error("Voice headphone stream stalled");continue;}
             if(wait!=WAIT_OBJECT_0)throw std::runtime_error("Voice render event wait failed");
-            VoiceBlock packet;auto now=voice_now_us();
+            VoiceBlock packet;auto now=voice_now_us();bool live=s.connected.load();auto current_epoch=s.epoch.load();
+            if(!live||current_epoch!=epoch){playout.clear();playout.target=playout.initial_target;rate_adapter.reset();epoch=current_epoch;}
             while(s.incoming.pop(packet)){
+                if(!live||packet.epoch!=epoch)continue;
                 if(voice_stale(packet,now,30000)){++s.stale_receive;continue;}
                 playout.insert(packet);
             }
             playout.begin_render();rate_adapter.update(playout.queued_frames(),playout.target);
             BYTE* b=nullptr;check(stream->render->GetBuffer(stream->frames,&b),"Voice render GetBuffer");
             for(UINT32 i=0;i<stream->frames;i++){
-                float v=rate_adapter.sample(playout)/32768.f*(float(gain)/100.f);
+                float v=(live?rate_adapter.sample(playout):0.f)/32768.f*(float(gain)/100.f);
                 auto* p=b+size_t(i)*fmt->nBlockAlign;encode(p,fmt,v);encode(p+fmt->wBitsPerSample/8,fmt,v);
             }
             check(stream->render->ReleaseBuffer(stream->frames,0),"Voice render ReleaseBuffer");

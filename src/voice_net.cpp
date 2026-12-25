@@ -34,24 +34,30 @@ void bind_voice(SOCKET s,const sockaddr_in& a){
 std::atomic<bool> interrupted{false};
 BOOL WINAPI voice_ctrl(DWORD event){if(event==CTRL_C_EVENT||event==CTRL_BREAK_EVENT){interrupted=true;return TRUE;}return FALSE;}
 struct ControlHandler{ControlHandler(){interrupted=false;SetConsoleCtrlHandler(voice_ctrl,TRUE);}~ControlHandler(){SetConsoleCtrlHandler(voice_ctrl,FALSE);}};
-void network_worker(VoiceState& state,SOCKET socket,HANDLE wake){
+void network_worker(VoiceState& state,SOCKET socket,HANDLE wake,bool persistent){
     try{
         SocketEvent event;checked(WSAEventSelect(socket,event.h,FD_READ),"Voice socket event selection");
-        uint64_t local=nonce(),remote=0;bool acked=false;
+        VoiceLink link;link.reset(nonce());
         auto start=VClock::now(),last_peer=start,next_hello=start,last_arrival=start;
         bool arrival_seen=false;uint32_t previous_seq=0;double jitter=0;VoiceReceiveTracker tracker;
-        auto tx=[&](VoiceKind kind,const VoiceBlock& block=VoiceBlock{}){
-            auto wire=voice_encode(kind,local,remote,block);int n=send(socket,reinterpret_cast<const char*>(wire.bytes.data()),int(wire.size),0);
+        auto tx=[&](VoiceKind kind,const VoiceBlock& block=VoiceBlock{},uint64_t echo=0){
+            auto wire=voice_encode(kind,link.local,echo?echo:link.remote,block);int n=send(socket,reinterpret_cast<const char*>(wire.bytes.data()),int(wire.size),0);
             if(n!=int(wire.size)){if(kind==VoiceKind::audio)++state.send_drop;return false;}
             if(kind==VoiceKind::audio)++state.sent;return true;
+        };
+        auto disconnect=[&](){
+            if(state.connected.exchange(false))++state.disconnects;
+            link.reset(nonce());tracker=VoiceReceiveTracker{};arrival_seen=false;jitter=0;state.jitter_ms=0;
+            VoiceBlock discard;while(state.outgoing.pop(discard)){}
+            next_hello=VClock::now();last_peer=next_hello;
         };
         HANDLE waits[]={event.h,wake};
         while(!state.stop.load()){
             auto now=VClock::now();
             bool ready=state.capture_ready&&state.render_ready;
             if(ready&&now>=next_hello){tx(VoiceKind::hello);next_hello=now+std::chrono::milliseconds(400);}
-            if(!state.connected&&now-start>std::chrono::seconds(40)){state.fail("Peer connection timed out; check both IPv4 addresses and Windows Private firewall access");break;}
-            if(state.connected&&now-last_peer>std::chrono::seconds(5)){state.fail("Peer stopped responding");break;}
+            if(!state.ever_connected&&!persistent&&now-start>std::chrono::seconds(40)){state.fail("Peer connection timed out; check both IPv4 addresses and Windows Private firewall access");break;}
+            if(state.connected&&now-last_peer>std::chrono::seconds(3))disconnect();
             auto wait=WaitForMultipleObjects(2,waits,FALSE,20);
             if(wait==WAIT_FAILED)throw std::runtime_error("Voice network wait failed");
             if(wait==WAIT_OBJECT_0){WSANETWORKEVENTS e{};checked(WSAEnumNetworkEvents(socket,event.h,&e),"Voice network events");}
@@ -59,26 +65,31 @@ void network_worker(VoiceState& state,SOCKET socket,HANDLE wake){
                 std::array<uint8_t,VoiceWire::maximum+1> bytes{};
                 int n=recv(socket,reinterpret_cast<char*>(bytes.data()),int(bytes.size()),0);
                 if(n==SOCKET_ERROR){auto e=WSAGetLastError();if(e==WSAEWOULDBLOCK||e==WSAECONNRESET)break;if(e==WSAEMSGSIZE){++state.bad;continue;}checked(n,"Voice receive");}
-                VoiceMessage msg;if(!voice_decode(bytes.data(),size_t(n),msg)||msg.session==local){++state.bad;continue;}
+                VoiceMessage msg;if(!voice_decode(bytes.data(),size_t(n),msg)||msg.session==link.local){++state.bad;continue;}
                 if(msg.kind==VoiceKind::hello){
-                    if(!ready)continue;if(remote&&remote!=msg.session)continue;remote=msg.session;last_peer=VClock::now();tx(VoiceKind::ack);continue;
+                    if(!ready||!link.hello(msg.session))continue;
+                    if(link.connected&&msg.echo==link.local)last_peer=VClock::now();
+                    tx(VoiceKind::ack,VoiceBlock{},msg.session);continue;
                 }
-                if(msg.kind==VoiceKind::ack&&ready&&msg.echo==local){
-                    if(remote&&remote!=msg.session)continue;remote=msg.session;acked=true;last_peer=VClock::now();state.connected=true;continue;
+                if(msg.kind==VoiceKind::ack&&ready&&link.ack(msg.session,msg.echo)){
+                    last_peer=VClock::now();
+                    if(!state.connected){++state.epoch;++state.connections;state.ever_connected=true;state.connected=true;}
+                    continue;
                 }
-                if(!acked||msg.session!=remote||msg.echo!=local)continue;
-                if(msg.kind==VoiceKind::bye){state.stop=true;break;}
+                if(!link.allows(msg.session,msg.echo))continue;
+                if(msg.kind==VoiceKind::bye){disconnect();continue;}
                 if(msg.kind!=VoiceKind::audio)continue;
                 now=VClock::now();last_peer=now;++state.received;
+                auto u=tracker.unique,d=tracker.duplicates,r=tracker.reordered,m=tracker.confirmed_missing,t=tracker.too_old;
                 bool unique=tracker.add(msg.block.seq);
-                state.unique_packets=tracker.unique;state.network_duplicates=tracker.duplicates;state.network_reordered=tracker.reordered;state.confirmed_missing=tracker.confirmed_missing;state.network_too_old=tracker.too_old;
+                state.unique_packets+=tracker.unique-u;state.network_duplicates+=tracker.duplicates-d;state.network_reordered+=tracker.reordered-r;state.confirmed_missing+=tracker.confirmed_missing-m;state.network_too_old+=tracker.too_old-t;
                 if(!unique)continue;
                 if(arrival_seen&&voice_seq_delta(msg.block.seq,previous_seq)==1){
                     const double dt=std::chrono::duration<double,std::milli>(now-last_arrival).count();
                     double delta=std::abs(dt-3.0);jitter+=(delta-jitter)/16.;state.jitter_ms=jitter;state.jitter_peak_ms=std::max(state.jitter_peak_ms.load(),delta);
                 }
                 previous_seq=msg.block.seq;last_arrival=now;arrival_seen=true;
-                msg.block.local_time_us=voice_now_us();
+                msg.block.local_time_us=voice_now_us();msg.block.epoch=state.epoch.load();
                 if(!state.incoming.push(msg.block))++state.receive_drop;
             }
             VoiceBlock block;
@@ -88,13 +99,14 @@ void network_worker(VoiceState& state,SOCKET socket,HANDLE wake){
                 while(count<batch.size()&&state.outgoing.pop(block))batch[count++]=block;
                 size_t first=count>4?count-4:0;state.send_drop+=first;
                 for(size_t i=first;i<count;i++){
+                    if(batch[i].epoch!=state.epoch.load())continue;
                     if(voice_stale(batch[i],voice_now_us(),18000)){++state.stale_send;continue;}
                     if(state.muted)batch[i].pcm.fill(0);
                     tx(VoiceKind::audio,batch[i]);
                 }
             }
         }
-        if(remote)tx(VoiceKind::bye);
+        if(link.connected)tx(VoiceKind::bye);
         WSAEventSelect(socket,nullptr,0);
     }catch(const std::exception& e){state.fail(std::string("Network: ")+e.what());}
 }
@@ -137,7 +149,7 @@ bool voice_udp_selftest(){
     }catch(...){return false;}
 }
 std::string voice_session(const Endpoint& mic,const Endpoint& hp,const VoiceConfig& cfg){
-    if(!mic.capture||hp.capture||cfg.seconds<10||cfg.seconds>3600||cfg.gain>100)throw std::runtime_error("Invalid voice configuration");
+    if(!mic.capture||hp.capture||(cfg.seconds!=0&&(cfg.seconds<10||cfg.seconds>3600))||cfg.gain>100)throw std::runtime_error("Invalid voice configuration");
     NetRuntime runtime;NetSocket socket;auto local=voice_address(cfg.local),peer=voice_address(cfg.peer);
     if(local.sin_addr.S_un.S_addr==peer.sin_addr.S_un.S_addr)throw std::runtime_error("Select the other PC's IPv4 address");
     bind_voice(socket.s,local);checked(connect(socket.s,reinterpret_cast<const sockaddr*>(&peer),sizeof(peer)),"Voice UDP connect");
@@ -145,16 +157,21 @@ std::string voice_session(const Endpoint& mic,const Endpoint& hp,const VoiceConf
     // Construct before launching, and signal stop even if thread creation fails.
     std::jthread network,capture,render;
     try{
-        network=std::jthread([&]{network_worker(s,socket.s,wake.h);});
+        network=std::jthread([&]{network_worker(s,socket.s,wake.h,cfg.seconds==0);});
         capture=std::jthread([&]{voice_capture_worker(mic,s,wake.h);});
         render=std::jthread([&]{voice_render_worker(hp,s,cfg.stable,cfg.gain);});
         std::cout<<"Waiting for the explicitly selected peer on UDP "<<voice_port<<". M: mute/unmute, Q: stop, Ctrl+C: stop.\n"<<std::flush;
-        auto next=VClock::now();auto connected_at=VClock::time_point{};bool ever=false;
+        auto next=VClock::now();auto connected_at=VClock::time_point{};bool ever=false,last_connected=false;
         while(!s.stop&&!interrupted){
-            if(s.connected&&!ever){ever=true;connected_at=VClock::now();std::cout<<"Voice connected. Microphone is live.\n"<<std::flush;}
-            if(ever&&VClock::now()-connected_at>=std::chrono::seconds(cfg.seconds))break;
+            bool online=s.connected.load();
+            if(online&&!last_connected){
+                if(!ever){ever=true;connected_at=VClock::now();}
+                std::cout<<(s.muted?"Voice connected. Microphone muted.":"Voice connected. Microphone is live.")<<"\n"<<std::flush;
+            }else if(!online&&last_connected)std::cout<<"Peer disconnected; voice is suspended. Reconnecting to the selected IP...\n"<<std::flush;
+            last_connected=online;
+            if(ever&&cfg.seconds>0&&VClock::now()-connected_at>=std::chrono::seconds(cfg.seconds))break;
             if(_kbhit()){auto key=_getch();if(key=='q'||key=='Q')break;if(key=='m'||key=='M'){s.muted=!s.muted.load();std::cout<<(s.muted?"Microphone muted":"Microphone live")<<"\n"<<std::flush;}}
-            if(ever&&VClock::now()>=next){
+            if(online&&VClock::now()>=next){
                 std::cout<<"TX "<<s.sent.load()<<" RX "<<s.received.load()<<" | queue "<<number(s.queue_frames.load()/48.0)<<" ms | arrival jitter "<<number(s.jitter_ms.load())<<" ms | conceal "<<s.concealed.load()<<" | trim "<<s.trimmed.load()<<"\n"<<std::flush;
                 next=VClock::now()+std::chrono::seconds(2);
             }
@@ -163,7 +180,7 @@ std::string voice_session(const Endpoint& mic,const Endpoint& hp,const VoiceConf
     }catch(const std::exception& e){s.fail(e.what());}
     s.stop=true;SetEvent(wake.h);
     if(capture.joinable())capture.join();if(render.joinable())render.join();if(network.joinable())network.join();
-    std::ostringstream o;o<<"{\"connected\":"<<(s.connected?"true":"false")<<",\"local_ip\":"<<q(cfg.local)<<",\"peer_ip\":"<<q(cfg.peer)
+    std::ostringstream o;o<<"{\"connected\":"<<(s.ever_connected?"true":"false")<<",\"connected_at_end\":"<<(s.connected?"true":"false")<<",\"connection_count\":"<<s.connections.load()<<",\"disconnect_count\":"<<s.disconnects.load()<<",\"persistent\":"<<(cfg.seconds==0?"true":"false")<<",\"local_ip\":"<<q(cfg.local)<<",\"peer_ip\":"<<q(cfg.peer)
       <<",\"profile\":"<<q(cfg.stable?"stable":"low_latency")<<",\"wire_rate_hz\":48000,\"wire_channels\":1,\"wire_pcm_bits\":16,\"packet_ms\":3"
       <<",\"capture_stream\":"<<(s.capture_format.empty()?"null":s.capture_format)<<",\"render_stream\":"<<(s.render_format.empty()?"null":s.render_format)
       <<",\"sent_packets\":"<<s.sent.load()<<",\"received_packets\":"<<s.received.load()<<",\"send_drops\":"<<s.send_drop.load()<<",\"receive_queue_drops\":"<<s.receive_drop.load()

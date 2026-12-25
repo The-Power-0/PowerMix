@@ -9,7 +9,7 @@
 namespace pm {
 inline constexpr unsigned voice_rate=48000,voice_frames=144;
 inline uint64_t voice_now_us(){return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());}
-struct VoiceBlock {uint32_t seq=0;std::array<int16_t,voice_frames> pcm{};uint64_t local_time_us=0;};
+struct VoiceBlock {uint32_t seq=0;std::array<int16_t,voice_frames> pcm{};uint64_t local_time_us=0,epoch=0;};
 inline bool voice_stale(const VoiceBlock& b,uint64_t now,uint64_t limit){return b.local_time_us&&now>=b.local_time_us&&now-b.local_time_us>limit;}
 enum class VoiceKind:uint8_t {hello=1,ack=2,audio=3,discover=4,discover_reply=5,bye=6};
 struct VoiceWire {
@@ -35,6 +35,18 @@ inline bool voice_decode(const uint8_t* b,size_t size,VoiceMessage& m){
     for(unsigned i=0;i<n/2;i++){auto v=voice_get(b+VoiceWire::header+2*i,2);m.block.pcm[i]=int16_t(v>=32768?int(v)-65536:int(v));}
     return true;
 }
+// Local session identity is regenerated on disconnect. A hello is only a
+// request to send an ACK; never authorize PCM until our nonce is echoed.
+struct VoiceLink {
+    uint64_t local=0,remote=0;bool connected=false;
+    void reset(uint64_t session){local=session;remote=0;connected=false;}
+    bool hello(uint64_t session)const{return session&&session!=local&&(!connected||remote==session);}
+    bool ack(uint64_t session,uint64_t echo){
+        if(!hello(session)||echo!=local)return false;
+        remote=session;connected=true;return true;
+    }
+    bool allows(uint64_t session,uint64_t echo)const{return connected&&session==remote&&echo==local;}
+};
 // One producer and one consumer; neither endpoint waits for the other.
 template<class T,size_t N> struct VoiceSpsc {
     std::array<T,N> slots{};std::atomic<size_t> read{0},write{0};

@@ -6,6 +6,7 @@
 #include "wavert_math.hpp"
 #include "calibration_math.hpp"
 #include "voice_math.hpp"
+#include "voice_prefs.hpp"
 #include <iostream>
 #include <random>
 int main() {
@@ -224,6 +225,16 @@ int main() {
         pm::VoicePlayout pressure;
         for(unsigned i=0;i<10;i++){pm::VoiceBlock b;b.seq=i;pressure.insert(b);}
         pressure.pop();require(pressure.trimmed>=6&&pressure.queued_frames()<=5*144,"bounded queue trims backlog");
+        pm::VoiceLink link;link.reset(10);require(link.hello(20)&&!link.allows(20,10),"hello alone cannot authorize audio");
+        require(!link.ack(20,9)&&link.ack(20,10)&&link.allows(20,10),"nonce-matched connection");
+        require(!link.ack(21,10)&&!link.allows(21,10),"unexpected session rejected");
+        link.reset(30);require(!link.allows(20,10)&&!link.ack(20,10)&&link.ack(40,30)&&link.allows(40,30),"reconnect fresh nonce");
+        pm::VoicePreferences prefs{L"mic-\u03a9",L"headphones",{"192.168.1.10","192.168.1.11",0,false,40}},parsed;
+        require(pm::decode_voice_preferences(pm::encode_voice_preferences(prefs),parsed)&&parsed.mic==prefs.mic&&parsed.headphones==prefs.headphones&&parsed.config.seconds==0,"profile round trip");
+        require(!pm::decode_voice_preferences("PMVOICE1 invalid",parsed),"malformed profile rejected");
+        prefs.config.peer=prefs.config.local;require(!pm::voice_valid_preferences(prefs),"same IP rejected");
+        prefs.config.peer="8.8.8.8";require(!pm::voice_valid_preferences(prefs),"public IP rejected");
+        prefs.config.peer="192.168.1.11";prefs.config.seconds=1;require(!pm::voice_valid_preferences(prefs),"duration bounds");
         std::cout<<"Core tests passed\n"; return 0;
     } catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

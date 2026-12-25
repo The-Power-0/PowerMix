@@ -2,6 +2,15 @@
 
 **Native Windows audio control and ultra-low-latency LAN voice — without additional hardware.**
 
+## v0.2.2 — Persistent LAN voice and device profiles (experimental)
+
+- Option 14 can run continuously (duration 0, default for new profiles) or for 10–3600 seconds. Q or Ctrl+C stops and generates the local report. Initial connection waits indefinitely in persistent mode.
+- Optional local profile in `%LOCALAPPDATA%/PowerMix/voice.conf` stores physical endpoint IDs, peer/local IPv4, duration, stability and gain. Reuse, edit or forget it on the next launch. Missing devices require reselection. TALK is required every time; no automatic startup.
+- Reconnect to the same selected IP after BYE or a three-second liveness timeout, using fresh session nonces. Discard old-session audio by epoch, reset playout/clock correction, suspend microphone PCM transmission and render silence while disconnected. Physical exclusive device streams stay open. A returning peer resumes voice without another prompt during the explicitly authorized session.
+- Retains 0.2.1 audio timing and wire framing; update both PCs. New connection/disconnection counters. Trusted LAN only (no encryption/authentication); no virtual devices, game mixing or new physical validation yet.
+
+**Retest:** Run Option 14, save settings, type TALK on both PCs, set duration 0. Stop one peer with Q, restart it with the saved profile and TALK, and confirm clean reconnection. Test mute, stop, and a 10–30 minute session; send reports. No reboot or virtual cable.
+
 ## v0.2.1 — Voice reliability (experimental)
 
 0.2.0 passed real two-PC listening tests with effectively imperceptible perceived delay, 3 ms physical capture and 5 ms physical playback. One 120-second report showed zero capture discontinuities, zero queue drops, 0.127 ms arrival jitter EMA, 427 concealments and 422 late packets. The last two counters are not independent packet-loss measurements.

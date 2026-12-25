@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <iostream>
 #include <locale>
+#include <iterator>
 
 namespace {
 struct COM {
@@ -23,14 +24,14 @@ void banner(){
     HANDLE h=GetStdHandle(STD_OUTPUT_HANDLE);CONSOLE_SCREEN_BUFFER_INFO c{};
     bool console=GetConsoleScreenBufferInfo(h,&c)!=0;
     if(console)SetConsoleTextAttribute(h,FOREGROUND_RED|FOREGROUND_INTENSITY);
-    std::cout<<"POWERMIX  |  LAN VOICE + AUDIO LAB  v0.2.1\n";
+    std::cout<<"POWERMIX  |  LAN VOICE + AUDIO LAB  v0.2.2\n";
     if(console)SetConsoleTextAttribute(h,c.wAttributes);
     std::cout<<"Measure first. Optimize second.\n\n";
 }
 void help(){
-    std::cout<<"PowerMix 0.2.1 - native Windows LAN voice and audio diagnostics\n"
+    std::cout<<"PowerMix 0.2.2 - native Windows LAN voice and audio diagnostics\n"
              <<"  PowerMix.exe                 Interactive diagnostic menu\n"
-             <<"  PowerMix.exe --voice MIC HEADPHONES LOCAL_IPV4 PEER_IPV4 [SECONDS] [--stable] --talk  LAN voice\n"
+             <<"  PowerMix.exe --voice MIC HEADPHONES LOCAL_IPV4 PEER_IPV4 [SECONDS; 0 = persistent] [--stable] --talk  LAN voice\n"
              <<"  PowerMix.exe --scan          Query all active audio endpoints (no streams)\n"
              <<"  PowerMix.exe --probe INDEX [SECONDS]  Run explicit four-mode audio benchmark\n"
              <<"  PowerMix.exe --listen LOCAL_IPV4 [SECONDS]  Temporary LAN UDP echo listener\n"
@@ -69,6 +70,36 @@ void list_audio(const std::vector<pm::Endpoint>& eps) {
         std::cout<<"  "<<i+1<<". ["<<eps[i].direction<<"] "<<eps[i].name
                  <<(eps[i].roles.empty()?"":"  ("+eps[i].roles+")")<<"\n";
 }
+std::filesystem::path prefs_path(){
+    wchar_t base[32768]{};DWORD n=GetEnvironmentVariableW(L"LOCALAPPDATA",base,DWORD(std::size(base)));
+    if(!n||n>=std::size(base))throw std::runtime_error("LOCALAPPDATA unavailable");
+    return std::filesystem::path(base)/L"PowerMix"/L"voice.conf";
+}
+bool load_preferences(pm::VoicePreferences& p){
+    try{
+        auto path=prefs_path();if(!std::filesystem::exists(path))return false;
+        if(std::filesystem::file_size(path)>20000)throw std::runtime_error("Profile too large");
+        std::ifstream in(path,std::ios::binary);
+        std::string data((std::istreambuf_iterator<char>(in)),{});
+        if(!in.bad()&&pm::decode_voice_preferences(data,p))return true;
+        throw std::runtime_error("Invalid profile");
+    }catch(...){std::cout<<"Saved profile unreadable; choose devices again.\n";return false;}
+}
+void save_preferences(const pm::VoicePreferences& p){
+    try{
+        if(!pm::voice_valid_preferences(p))throw std::runtime_error("Invalid profile");
+        auto path=prefs_path();std::filesystem::create_directories(path.parent_path());auto temp=path;temp+=L".tmp";
+        {std::ofstream out(temp,std::ios::binary|std::ios::trunc);out<<pm::encode_voice_preferences(p);out.close();if(!out)throw std::runtime_error("Write failed");}
+        if(!MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)){
+            std::filesystem::remove(temp);throw std::runtime_error("Replace failed");
+        }
+        std::cout<<"Voice preferences saved locally.\n";
+    }catch(...){std::cout<<"Could not save voice preferences; session can continue.\n";}
+}
+const pm::Endpoint* find_voice_endpoint(const std::vector<pm::Endpoint>& eps,const std::wstring& id,bool capture){
+    for(const auto& e:eps)if(e.id==id&&e.capture==capture)return &e;
+    return nullptr;
+}
 // Small formatter only for our generated JSON; string escapes are preserved.
 std::string pretty(const std::string& s) {
     std::string o;int depth=0;bool quoted=false,escaped=false;
@@ -90,7 +121,7 @@ void report(const std::string& kind,const std::string& data) {
     auto sub=std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count()%1000;
     std::ostringstream name;name<<"PowerMix-report-"<<kind<<"-"<<std::put_time(&utc,"%Y%m%dT%H%M%S")<<"-"<<sub<<"Z.json";
     std::ostringstream date;date<<std::put_time(&utc,"%Y-%m-%dT%H:%M:%SZ");
-    auto json=pretty("{\"version\":\"0.2.1\",\"kind\":"+pm::q(kind)+",\"utc\":"+pm::q(date.str())+",\"result\":"+data+"}");
+    auto json=pretty("{\"version\":\"0.2.2\",\"kind\":"+pm::q(kind)+",\"utc\":"+pm::q(date.str())+",\"result\":"+data+"}");
     std::cout<<json<<"\n";
     std::ofstream out(name.str(),std::ios::binary);
     if(!out)throw std::runtime_error("Unable to write report in current folder");
@@ -176,27 +207,52 @@ void menu() {
                         verify.empty()?30:bounded(verify,5,120),workers.empty()?1:bounded(workers,0,4)));
             }
             else if(choice==L"14"){
-                auto eps=pm::endpoints();list_audio(eps);if(eps.empty())continue;
-                const auto& mic=select_endpoint(eps,L"Physical headset microphone number: ",true);
-                const auto& hp=select_endpoint(eps,L"Physical headphones number: ",false);
-                pm::VoiceConfig cfg;
-                cfg.local=ascii(ask(L"Your Ethernet IPv4 (ipconfig): "));
-                cfg.peer=ascii(ask(L"Other PC Ethernet IPv4 (Enter to discover): "));
-                if(cfg.peer.empty()){
-                    const auto peers=pm::discover_voice_peers(cfg.local);
-                    if(peers.empty())std::cout<<"No peers discovered. Enter the other PC's IPv4 manually.\n";
-                    else for(size_t i=0;i<peers.size();i++)std::cout<<"  "<<i+1<<". "<<peers[i]<<"\n";
-                    auto choice=ask(L"Peer number or IPv4 (Enter cancels): ");
-                    if(choice.empty())continue;
-                    if(choice.find(L'.')==std::wstring::npos)cfg.peer=peers.at(size_t(bounded(choice,1,int(peers.size()))-1));
-                    else cfg.peer=ascii(choice);
+                auto eps=pm::endpoints();if(eps.empty())continue;
+                pm::VoicePreferences prefs;const pm::Endpoint* mic=nullptr;const pm::Endpoint* hp=nullptr;
+                bool reuse=false,save=false;
+                if(load_preferences(prefs)){
+                    mic=find_voice_endpoint(eps,prefs.mic,true);hp=find_voice_endpoint(eps,prefs.headphones,false);
+                    if(mic&&hp){
+                        std::cout<<"Saved profile: "<<mic->name<<" -> "<<hp->name<<" | "<<prefs.config.local<<" <-> "<<prefs.config.peer
+                                 <<" | "<<(prefs.config.stable?"stable":"low latency")<<" | "<<prefs.config.seconds<<" seconds (0 = until stopped) | volume "<<prefs.config.gain<<"%\n";
+                        auto action=ask(L"Enter to reuse, E to edit, D to forget, X to cancel: ");
+                        if(action==L"X"||action==L"x")continue;
+                        reuse=action.empty();
+                        if(action==L"D"||action==L"d"){
+                            try{std::filesystem::remove(prefs_path());std::cout<<"Saved profile removed.\n";}
+                            catch(...){std::cout<<"Could not remove saved profile.\n";}
+                        }
+                    }else std::cout<<"Saved physical device is no longer active; choose devices again.\n";
                 }
-                auto profile=ask(L"Profile: 1 low latency (default), 2 stable: ");
-                cfg.stable=!profile.empty()&&bounded(profile,1,2)==2;
-                auto sec=ask(L"Session seconds [120; max 3600]: ");cfg.seconds=sec.empty()?120:bounded(sec,10,3600);
-                auto gain=ask(L"Remote voice volume percent [40]: ");cfg.gain=gain.empty()?40:unsigned(bounded(gain,0,100));
-                std::cout<<"Trusted private LAN only: unencrypted microphone PCM to "<<cfg.peer<<". No recordings. Close CS2/Mumble; exclusive playback reserves headphones. Lower headphone volume.\n";
-                if(ask(L"Type TALK to begin live voice: ")==L"TALK")report("voice",pm::voice_session(mic,hp,cfg));
+                auto& cfg=prefs.config;
+                if(!reuse){
+                    list_audio(eps);prefs={};
+                    mic=&select_endpoint(eps,L"Physical headset microphone number: ",true);
+                    hp=&select_endpoint(eps,L"Physical headphones number: ",false);
+                    prefs.mic=mic->id;prefs.headphones=hp->id;
+                    cfg.local=ascii(ask(L"Your Ethernet IPv4 (ipconfig): "));
+                    cfg.peer=ascii(ask(L"Other PC Ethernet IPv4 (Enter to discover): "));
+                    if(cfg.peer.empty()){
+                        const auto peers=pm::discover_voice_peers(cfg.local);
+                        if(peers.empty())std::cout<<"No peers discovered. Enter the other PC's IPv4 manually.\n";
+                        else for(size_t i=0;i<peers.size();i++)std::cout<<"  "<<i+1<<". "<<peers[i]<<"\n";
+                        auto selection=ask(L"Peer number or IPv4 (Enter cancels): ");
+                        if(selection.empty())continue;
+                        if(selection.find(L'.')==std::wstring::npos)cfg.peer=peers.at(size_t(bounded(selection,1,int(peers.size()))-1));
+                        else cfg.peer=ascii(selection);
+                    }
+                    auto profile=ask(L"Profile: 1 low latency (default), 2 stable: ");
+                    cfg.stable=!profile.empty()&&bounded(profile,1,2)==2;
+                    auto sec=ask(L"Session seconds [0 = until stopped, or 10-3600]: ");cfg.seconds=sec.empty()?0:bounded(sec,0,3600);
+                    auto gain=ask(L"Remote voice volume percent [40]: ");cfg.gain=gain.empty()?40:unsigned(bounded(gain,0,100));
+                    if(!pm::voice_valid_preferences(prefs))throw std::runtime_error("Invalid voice configuration");
+                    auto consent=ask(L"Save device/IP/voice preferences locally? [Y/n]: ");save=consent.empty()||consent==L"Y"||consent==L"y";
+                }
+                std::cout<<"Trusted private LAN only: unencrypted microphone PCM to "<<cfg.peer<<". No recordings. Physical devices stay exclusive while waiting/reconnecting; voice resumes automatically when the peer returns. Close CS2/Mumble. Lower headphone volume.\n";
+                if(ask(L"Type TALK to begin live voice: ")==L"TALK"){
+                    if(save)save_preferences(prefs);
+                    report("voice",pm::voice_session(*mic,*hp,cfg));
+                }
             }
             else if(choice==L"13"){
                 auto eps=pm::endpoints();list_audio(eps);if(eps.empty())continue;
@@ -269,7 +325,7 @@ int wmain(int argc,wchar_t** argv) {
             bool duration=false;
             for(int i=6;i<argc-1;i++){
                 if(std::wstring(argv[i])==L"--stable")cfg.stable=true;
-                else if(!duration){cfg.seconds=bounded(argv[i],10,3600);duration=true;}
+                else if(!duration){cfg.seconds=bounded(argv[i],0,3600);duration=true;}
                 else throw std::runtime_error("Unexpected voice argument");
             }
             std::cout<<"Live unencrypted microphone PCM to selected trusted LAN peer. No recording.\n";

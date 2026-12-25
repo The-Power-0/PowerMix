@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.2 — Persistent voice and reconnect
+
+- Opt-in local profiles keyed by endpoint IDs; persistent duration and explicit TALK on every launch.
+- Reconnect to selected IP with fresh nonces, epoch-tagged blocks and silence while disconnected.
+- Preserve 0.2.1 timing, physical exclusive backend, and planned first-party virtual endpoints.
+
 ## 0.2.1 — Voice reliability
 
 - Preserve successful hardware periods and wire protocol; prime queues using actual render buffer size.
