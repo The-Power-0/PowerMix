@@ -81,6 +81,24 @@ begin
     FileExists(ExpandConstant('{pf64}\usbip-win2\usbip.exe'));
 end;
 
+{ Return 0 only for one present, working, signed USB/IP UDE device.
+  10 = absent; 11/12/13 = unhealthy/ambiguous/unsigned; 20 = query failure. }
+function USBIPDriverStatus(): Integer;
+var PS, Params: String; ExitCode: Integer;
+begin
+  PS := '$ErrorActionPreference=''Stop''; try {' +
+    '$d=@(Get-CimInstance Win32_PnPEntity | Where-Object { $_.HardwareID -contains ''ROOT\USBIP_WIN2\UDE'' });' +
+    'if ($d.Count -eq 0) {exit 10}; if ($d.Count -ne 1) {exit 11};' +
+    'if ($d[0].ConfigManagerErrorCode -ne 0 -or $d[0].Present -eq $false) {exit 12};' +
+    '$s=@(Get-CimInstance Win32_PnPSignedDriver | Where-Object { $_.DeviceID -eq $d[0].PNPDeviceID });' +
+    'if ($s.Count -ne 1 -or $s[0].IsSigned -ne $true) {exit 13}; exit 0' +
+    '} catch {exit 20}';
+  Params := '-NoLogo -NoProfile -NonInteractive -Command "' + PS + '"';
+  Result := 20;
+  if Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Params, '', SW_HIDE, ewWaitUntilTerminated, ExitCode) then
+    Result := ExitCode;
+end;
+
 function PSQuote(const S: String): String;
 var T: String;
 begin
@@ -93,7 +111,7 @@ procedure InitializeWizard();
 begin
   DriverPage := CreateInputOptionPage(wpSelectTasks,
     'Virtual audio dependency', 'USB/IP transport for two virtual audio cables',
-    'PowerMix uses an independently distributed USB/IP driver with Windows built-in USB audio. Installation requires administrator approval and may require a reboot. Existing USB/IP installations are preserved. PowerMix will not disable Secure Boot or driver signature enforcement.',
+    'PowerMix uses an independently distributed USB/IP driver with Windows built-in USB audio. Installation requires administrator approval and may require a reboot. Healthy signed USB/IP installations are preserved; an incomplete installation requires explicit repair approval. PowerMix will not disable Secure Boot or driver signature enforcement.',
     False, False);
   DriverPage.Add('Download and install the pinned USB/IP driver if missing (recommended)');
   DriverPage.Values[0] := True;
@@ -104,7 +122,7 @@ end;
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   DriverPath, Params, PS: String;
-  ExitCode: Integer;
+  ExitCode, DriverStatus: Integer;
 begin
   Result := '';
   if not DriverPage.Values[0] then begin
@@ -114,13 +132,31 @@ begin
   if DriverAttempted then begin
     exit;
   end;
-  if ExistingUSBIP then begin
-    Log('Existing USB/IP executable found; preserve existing dependency version. Runtime endpoint validation remains required.');
-    exit;
-  end;
   if not NormalCodeIntegrity then begin
     Result := 'Normal Windows kernel code integrity could not be confirmed. PowerMix will not install USB/IP with test-signing or disabled signature enforcement.';
     exit;
+  end;
+  DriverStatus := USBIPDriverStatus();
+  Log('Existing USB/IP PnP verification result: ' + IntToStr(DriverStatus));
+  if ExistingUSBIP and (DriverStatus = 0) then begin
+    Log('Existing USB/IP executable and present, healthy, signed virtual host controller found. Skipping download; preserving existing version.');
+    exit;
+  end;
+  if (DriverStatus <> 0) and (DriverStatus <> 10) and (DriverStatus <> 11) and (DriverStatus <> 12) and (DriverStatus <> 13) then begin
+    Result := 'Unable to inspect the USB/IP driver through Windows PnP. Setup cannot distinguish a fresh install from a broken dependency. Repair Windows device management or explicitly skip dependency setup.';
+    exit;
+  end;
+  if ExistingUSBIP or (DriverStatus <> 10) then begin
+    { Never silently repair, downgrade or replace a dependency another application might use. }
+    if WizardSilent then begin
+      Result := 'An incomplete or incompatible USB/IP installation was detected. Use the interactive installer to approve repair.';
+      exit;
+    end;
+    if MsgBox('A USB/IP installation or device was found but the expected executable and a healthy, signed controller could not both be verified.' #13#13
+      'Close other USB/IP applications. Do you want to download and run the pinned vendor installer to repair the dependency? This may replace the existing USB/IP version.', mbConfirmation, MB_YESNO) <> IDYES then begin
+      Result := 'Repair was declined. Resolve the existing dependency or explicitly skip dependency setup.';
+      exit;
+    end;
   end;
   DriverPath := ExpandConstant('{tmp}\{#DriverFile}');
   try

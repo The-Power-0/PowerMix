@@ -1,5 +1,5 @@
 ## 0.5.0 — Native desktop setup alpha
-- Installer with pinned USB/IP download, SHA-256 and Authenticode fail-closed gate, preserved existing dependency, restart handling, bundled companion and dependency preparation GUI.
+- Installer with pinned USB/IP download, SHA-256 and Authenticode fail-closed gate, healthy signed dependency detection and explicit repair, restart handling, bundled companion and dependency preparation GUI.
 - Production signatures for PowerMix itself and end-to-end Windows validation remain out of scope of this alpha.
 
 ## 0.4.0 — Integrated MixAmp alpha
