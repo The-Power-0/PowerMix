@@ -1,0 +1,41 @@
+name: Experimental Virtual Cables companion
+on:
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  companion:
+    runs-on: windows-latest
+    steps:
+      - name: Check out pinned companion source
+        uses: actions/checkout@v4
+        with:
+          repository: tarekwasfy01/Virtual-Cables
+          ref: bc13392265f24080204885b31ac79bf395c41e9b
+          path: virtual-cables
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          cache: false
+          go-version-file: virtual-cables/src/go.mod
+      - name: Test companion source
+        working-directory: virtual-cables/src
+        run: go test ./...
+      - name: Create artifact directory
+        run: New-Item -ItemType Directory -Force bundle
+      - name: Build companion
+        working-directory: virtual-cables/src
+        run: go build -trimpath -o ../../bundle/virtualcables.exe ./cmd/virtualcables
+      - name: Run descriptor self-test
+        run: .\bundle\virtualcables.exe -self-test
+      - name: Include upstream notices
+        run: |
+            Copy-Item virtual-cables/LICENSE.txt bundle/
+            Copy-Item -Recurse virtual-cables/LICENSES bundle/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: virtual-cables-companion-experimental
+          path: bundle/
+          if-no-files-found: error
+            
