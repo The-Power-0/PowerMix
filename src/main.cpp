@@ -21,6 +21,24 @@ struct COM {
     COM(){if(FAILED(hr))throw std::runtime_error("COM initialization failed");}
     ~COM(){CoUninitialize();}
 };
+bool start_bundled_virtual_cables() {
+    static HANDLE owned = nullptr;
+    if (owned && WaitForSingleObject(owned, 0) != WAIT_OBJECT_0) { std::wcout << L"Companion started by this PowerMix instance is still running.\n"; return false; }
+    if (owned) { CloseHandle(owned); owned = nullptr; }
+    wchar_t module[32768]{};
+    DWORD n = GetModuleFileNameW(nullptr, module, 32768);
+    if (!n || n >= 32768) { std::wcout << L"Cannot locate PowerMix executable.\n"; return false; }
+    auto exe = std::filesystem::path(module).parent_path() / L"virtual-cables" / L"virtualcables.exe";
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(exe, ec)) { std::wcout << L"Bundled companion not found.\n"; return false; }
+    STARTUPINFOW si{}; si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(exe.c_str(), nullptr, nullptr, nullptr, FALSE, CREATE_NEW_CONSOLE, nullptr, exe.parent_path().c_str(), &si, &pi)) { std::wcout << L"Companion launch failed: " << GetLastError() << L"\n"; return false; }
+    CloseHandle(pi.hThread);
+    owned = pi.hProcess;
+    return true;
+}
+
 void banner(){
     HANDLE h=GetStdHandle(STD_OUTPUT_HANDLE);CONSOLE_SCREEN_BUFFER_INFO c{};
     bool console=GetConsoleScreenBufferInfo(h,&c)!=0;
@@ -216,7 +234,16 @@ void menu() {
                 const auto* vc_game=unique("Speakers (Virtual Cable 01)",false);
                 const auto* vc_feed=unique("Speakers (Virtual Cable 02)",false);
                 const auto* vc_mic=unique("Microphone (Virtual Cable 02)",true);
-                if(cables && (!vc_game || !vc_feed || !vc_mic)){std::cout<<"Virtual Cables 01/02 endpoints missing or ambiguous; restore their original names and retry.\n";continue;}
+                if(cables && (!vc_game || !vc_feed || !vc_mic)){
+                    std::cout<<"Virtual Cables 01/02 endpoints missing or ambiguous; restore their original names and retry.\n";
+                    bool any_vc=false;
+                    for(const auto& ep:eps) if(ep.name.find("Virtual Cable ")!=std::string::npos) any_vc=true;
+                    if(!any_vc){
+                        std::wcout<<L"Experimental: USBip must already be installed. Starting the companion may request elevation and change Windows audio defaults. Do not start if it is already running. PowerMix does not install or stop it. Do not use the companion's driver download.\n";
+                        if(ask(L"Type START to open the bundled companion, or Enter to cancel: ")==L"START" && start_bundled_virtual_cables()) std::wcout<<L"Wait for devices, then choose option 15 again. Close the companion yourself when done.\n";
+                    }
+                    continue;
+                }
                 if(!cables){unsigned count=0;for(const auto& ep:eps)if(ep.name.find("PowerMix")!=std::string::npos)++count;if(count<3){std::cout<<"PowerMix driver endpoints not found.\n";continue;}}
                 const auto& mic=select_endpoint(eps,L"Physical headset mic number: ",true);
                 const auto& hp=select_endpoint(eps,L"Physical headphones number: ",false);
