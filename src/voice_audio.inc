@@ -37,6 +37,7 @@ void voice_capture_worker(const Endpoint& ep,VoiceState& s,void* wake){
                 }
                 packet.pcm[offset++]=int16_t(std::clamp(std::lround(v*32767.f),-32768L,32767L));
                 if(offset==voice_frames){
+                    packet.local_time_us=voice_now_us();
                     if(!s.outgoing.push(packet))++s.capture_drop;else SetEvent(static_cast<HANDLE>(wake));
                     ++packet.seq;offset=0;
                 }
@@ -58,20 +59,25 @@ void voice_render_worker(const Endpoint& ep,VoiceState& s,bool stable,unsigned g
         {std::lock_guard<std::mutex> l(s.mutex);s.render_format=stream->info();}
         s.render_ms=ms(stream->frames,voice_rate);s.render_ready=true;
         if(!voice_wait_ready(s))return;
-        VoicePlayout playout(stable?3:2);Mmcss priority;voice_high_priority(priority);stream->start();auto last_render=Clock::now();
+        VoicePlayout playout(std::clamp((stream->frames+voice_frames-1)/voice_frames+1,stable?3u:2u,4u));VoiceRateAdapter rate_adapter;Mmcss priority;voice_high_priority(priority);stream->start();auto last_render=Clock::now();
         while(!s.stop.load()){
             auto wait=WaitForSingleObject(stream->event.h,100);
             if(wait==WAIT_TIMEOUT){++s.render_waits;if(Clock::now()-last_render>std::chrono::seconds(1))throw std::runtime_error("Voice headphone stream stalled");continue;}
             if(wait!=WAIT_OBJECT_0)throw std::runtime_error("Voice render event wait failed");
-            VoiceBlock packet;while(s.incoming.pop(packet))playout.insert(packet);
+            VoiceBlock packet;auto now=voice_now_us();
+            while(s.incoming.pop(packet)){
+                if(voice_stale(packet,now,30000)){++s.stale_receive;continue;}
+                playout.insert(packet);
+            }
+            playout.begin_render();rate_adapter.update(playout.queued_frames(),playout.target);
             BYTE* b=nullptr;check(stream->render->GetBuffer(stream->frames,&b),"Voice render GetBuffer");
             for(UINT32 i=0;i<stream->frames;i++){
-                float v=float(playout.pop())/32768.f*(float(gain)/100.f);
+                float v=rate_adapter.sample(playout)/32768.f*(float(gain)/100.f);
                 auto* p=b+size_t(i)*fmt->nBlockAlign;encode(p,fmt,v);encode(p+fmt->wBitsPerSample/8,fmt,v);
             }
             check(stream->render->ReleaseBuffer(stream->frames,0),"Voice render ReleaseBuffer");
             last_render=Clock::now();s.render_frames+=stream->frames;s.queue_frames=playout.queued_frames();s.target_packets=playout.target;
-            s.concealed=playout.concealed;s.late=playout.late;s.duplicates=playout.duplicate;s.trimmed=playout.trimmed;s.resync=playout.resync;
+            s.concealed=playout.concealed;s.late=playout.late;s.duplicates=playout.duplicate;s.trimmed=playout.trimmed;s.resync=playout.resync;s.held_frames=playout.held_frames;s.hold_events=playout.hold_events;s.rate_ppm=(rate_adapter.step-1)*1e6;
         }
         stream->stop();
     }catch(const std::exception& e){s.fail(std::string("Playback: ")+e.what());}

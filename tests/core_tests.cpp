@@ -209,7 +209,18 @@ int main() {
         for(unsigned i=0;i<144;i++)require(playout.pop()==1000,"out-of-order restored");
         for(unsigned i=0;i<144;i++)require(playout.pop()==2000,"next packet rendered");
         for(unsigned i=0;i<144;i++)playout.pop();
-        require(playout.concealed==1,"missing packet concealed");
+        require(playout.concealed==0&&playout.hold_events==1,"empty tail held without skipping sequence");
+        pm::VoiceBlock b2;b2.seq=12;b2.pcm.fill(3000);playout.insert(b2);playout.begin_render();
+        require(playout.pop()==3000&&playout.late==0,"late-tail packet played next callback");
+        pm::VoicePlayout hole;hole.insert(b0);hole.insert(b1);for(unsigned i=0;i<288;i++)hole.pop();
+        pm::VoiceBlock b3;b3.seq=13;hole.insert(b3);hole.begin_render();hole.pop();require(hole.concealed==1,"known sequence hole concealed");
+        pm::VoiceReceiveTracker tracker;require(tracker.add(UINT32_MAX)&&tracker.add(1)&&tracker.add(0)&&!tracker.add(0),"wrap/reorder/duplicate tracked");
+        require(tracker.reordered==1&&tracker.duplicates==1&&tracker.confirmed_missing==0,"reorder not network loss");
+        tracker.add(65);require(tracker.confirmed_missing==0,"all aged sequence slots present");
+        tracker.add(67);require(tracker.confirmed_missing==2,"aged-out missing packets counted");
+        pm::VoiceRateAdapter adapter;for(int i=0;i<500;i++)adapter.update(1000,2);require(adapter.step>1&&adapter.step<=1.0025,"drift rate bounded");
+        for(int i=0;i<500;i++)adapter.update(0,2);
+        require(adapter.step<1&&adapter.step>=.9975,"negative drift correction bounded");
         pm::VoicePlayout pressure;
         for(unsigned i=0;i<10;i++){pm::VoiceBlock b;b.seq=i;pressure.insert(b);}
         pressure.pop();require(pressure.trimmed>=6&&pressure.queued_frames()<=5*144,"bounded queue trims backlog");

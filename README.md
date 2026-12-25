@@ -2,7 +2,18 @@
 
 **Native Windows audio control and ultra-low-latency LAN voice — without additional hardware.**
 
-## v0.2.0 — First LAN voice engine (experimental)
+## v0.2.1 — Voice reliability (experimental)
+
+0.2.0 passed real two-PC listening tests with effectively imperceptible perceived delay, 3 ms physical capture and 5 ms physical playback. One 120-second report showed zero capture discontinuities, zero queue drops, 0.127 ms arrival jitter EMA, 427 concealments and 422 late packets. The last two counters are not independent packet-loss measurements.
+
+- Preserve the successful 48 kHz mono PCM16, 3 ms UDP wire format, physical WASAPI periods and dedicated threads. Interoperable wire framing with 0.2.0, but update both PCs for the test.
+- Prime from the actual render period (normally three 3 ms blocks for 5 ms playback), hold the expected sequence when the receive tail is temporarily empty instead of skipping a potentially late packet, raise target on recurring stalls, and reduce it toward the initial target after sustained clean service.
+- Bounded fractional rate correction (±2500 ppm) for independent endpoint clocks; stale TX/RX limits and high-water trimming bound delay. A 64-packet sequence window distinguishes duplicate/reordered/confirmed missing packets from render concealments and tail holds.
+- New metrics: tail holds, stale drops, confirmed network gaps, jitter peak and drift correction. These are telemetry, not acoustic latency. Initial queue target may be larger than 0.2.0; no new live physical tests yet.
+
+Retest Option 14 on both PCs in low latency mode for 120 seconds; send both reports and describe sound quality. No reboot or virtual cable.
+
+## v0.2.0 — First LAN voice engine (historical)
 
 **Option 14 — LIVE LAN VOICE:** direct full-duplex speech between two Windows PCs on a trusted private LAN. Select the physical headset microphone and headphones on each PC, enter their respective Ethernet IPv4 addresses (or use the optional 15-second discovery scan, then explicitly select the other PC), choose low latency or stable, and type TALK on both. If Windows prompts for firewall access, allow Private networks only. UDP 47471 is bound to the selected IP; no server, Internet service, router port forwarding or virtual cable. Discovery sends control packets only; the live stream sends **unencrypted** mono PCM to the selected peer after session matching. Nonces distinguish sessions, not authentication. Do not use on untrusted networks.
 
@@ -297,6 +308,7 @@ The portable core tests also compile on Linux (the application requires Windows)
 | 0.1.0 | Latency Lab, device discovery, shared-mode tests, LAN diagnostics |
 | 0.1.1 | Advanced exclusive and paired tests, experimental VB-Cable bridge |
 | 0.1.2 | Fine exclusive-period tuning, clock progression and synthetic CPU verification |
+| 0.2.1 | Voice reliability, sequence telemetry and bounded rate correction |
 | 0.2.0 | Experimental direct LAN voice, supported exclusive audio backend |
 | 0.1.13 | Final idle/load validation, optional local chirp calibration |
 | 0.1.12 | Precision scheduling, corrected shadow model, WASAPI/native pairing |

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.1 — Voice reliability
+
+- Preserve successful hardware periods and wire protocol; prime queues using actual render buffer size.
+- Distinguish a transient empty tail from an evidenced sequence gap, re-prime on sustained starvation, and adapt queue target.
+- Add fractional occupancy-based rate correction, stale packet rejection and independent network sequence telemetry.
+- No new hardware validation, virtual driver, or CS2 mixing.
+
 ## 0.2.0 — Early live LAN voice
 
 - Add opt-in peer discovery/address selection and bidirectional 48 kHz mono PCM16 UDP transport on private Ethernet IPs; dedicated audio/network threads and nonce-matched sessions. Trusted LAN only, unencrypted and unauthenticated.

@@ -39,7 +39,7 @@ void network_worker(VoiceState& state,SOCKET socket,HANDLE wake){
         SocketEvent event;checked(WSAEventSelect(socket,event.h,FD_READ),"Voice socket event selection");
         uint64_t local=nonce(),remote=0;bool acked=false;
         auto start=VClock::now(),last_peer=start,next_hello=start,last_arrival=start;
-        bool arrival_seen=false;uint32_t previous_seq=0;double jitter=0;
+        bool arrival_seen=false;uint32_t previous_seq=0;double jitter=0;VoiceReceiveTracker tracker;
         auto tx=[&](VoiceKind kind,const VoiceBlock& block=VoiceBlock{}){
             auto wire=voice_encode(kind,local,remote,block);int n=send(socket,reinterpret_cast<const char*>(wire.bytes.data()),int(wire.size),0);
             if(n!=int(wire.size)){if(kind==VoiceKind::audio)++state.send_drop;return false;}
@@ -70,11 +70,15 @@ void network_worker(VoiceState& state,SOCKET socket,HANDLE wake){
                 if(msg.kind==VoiceKind::bye){state.stop=true;break;}
                 if(msg.kind!=VoiceKind::audio)continue;
                 now=VClock::now();last_peer=now;++state.received;
+                bool unique=tracker.add(msg.block.seq);
+                state.unique_packets=tracker.unique;state.network_duplicates=tracker.duplicates;state.network_reordered=tracker.reordered;state.confirmed_missing=tracker.confirmed_missing;state.network_too_old=tracker.too_old;
+                if(!unique)continue;
                 if(arrival_seen&&voice_seq_delta(msg.block.seq,previous_seq)==1){
                     const double dt=std::chrono::duration<double,std::milli>(now-last_arrival).count();
-                    jitter+=(std::abs(dt-3.0)-jitter)/16.;state.jitter_ms=jitter;
+                    double delta=std::abs(dt-3.0);jitter+=(delta-jitter)/16.;state.jitter_ms=jitter;state.jitter_peak_ms=std::max(state.jitter_peak_ms.load(),delta);
                 }
                 previous_seq=msg.block.seq;last_arrival=now;arrival_seen=true;
+                msg.block.local_time_us=voice_now_us();
                 if(!state.incoming.push(msg.block))++state.receive_drop;
             }
             VoiceBlock block;
@@ -84,6 +88,7 @@ void network_worker(VoiceState& state,SOCKET socket,HANDLE wake){
                 while(count<batch.size()&&state.outgoing.pop(block))batch[count++]=block;
                 size_t first=count>4?count-4:0;state.send_drop+=first;
                 for(size_t i=first;i<count;i++){
+                    if(voice_stale(batch[i],voice_now_us(),18000)){++state.stale_send;continue;}
                     if(state.muted)batch[i].pcm.fill(0);
                     tx(VoiceKind::audio,batch[i]);
                 }
@@ -165,6 +170,9 @@ std::string voice_session(const Endpoint& mic,const Endpoint& hp,const VoiceConf
       <<",\"capture_queue_drops\":"<<s.capture_drop.load()<<",\"capture_discontinuities\":"<<s.capture_discontinuities.load()<<",\"capture_frames\":"<<s.capture_frames.load()<<",\"render_frames\":"<<s.render_frames.load()
       <<",\"render_wait_timeouts\":"<<s.render_waits.load()<<",\"concealed_blocks\":"<<s.concealed.load()<<",\"late_packets\":"<<s.late.load()<<",\"duplicate_packets\":"<<s.duplicates.load()
       <<",\"trimmed_blocks\":"<<s.trimmed.load()<<",\"resyncs\":"<<s.resync.load()<<",\"invalid_packets\":"<<s.bad.load()<<",\"arrival_jitter_ema_ms\":"<<number(s.jitter_ms.load())
+      <<",\"tail_hold_frames\":"<<s.held_frames.load()<<",\"tail_hold_events\":"<<s.hold_events.load()<<",\"stale_send_drops\":"<<s.stale_send.load()<<",\"stale_receive_drops\":"<<s.stale_receive.load()
+      <<",\"unique_received_packets\":"<<s.unique_packets.load()<<",\"network_duplicate_packets\":"<<s.network_duplicates.load()<<",\"network_reordered_packets\":"<<s.network_reordered.load()<<",\"confirmed_sequence_missing\":"<<s.confirmed_missing.load()<<",\"network_too_old_packets\":"<<s.network_too_old.load()
+      <<",\"arrival_jitter_peak_ms\":"<<number(s.jitter_peak_ms.load())<<",\"final_rate_correction_ppm\":"<<number(s.rate_ppm.load())
       <<",\"last_playout_queue_ms\":"<<number(s.queue_frames.load()/48.0)<<",\"final_target_packets\":"<<s.target_packets.load()
       <<",\"error\":"<<(s.error.empty()?"null":q(s.error))<<",\"note\":\"Experimental LAN plaintext PCM; explicitly selected peer, nonce-based session matching, no authentication/encryption, no audio recorded. Jitter and queue telemetry are not mouth-to-ear latency.\"}";
     return o.str();
