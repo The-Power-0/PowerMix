@@ -4,6 +4,9 @@
 namespace pm {
 struct MixStereo { float left = 0.0f; float right = 0.0f; };
 inline float mix_sample(float x) noexcept { return std::isfinite(x) ? std::clamp(x, -1.0f, 1.0f) : 0.0f; }
+// Smoothed, finite-safe stereo output gain. Owned by the audio thread.
+class StereoGain { float current_ = 1.0f, target_ = 1.0f; public: void set_gain(float g) noexcept { target_ = std::isfinite(g) ? std::clamp(g, 0.0f, 2.0f) : 0.0f; } MixStereo process(MixStereo in) noexcept { current_ += (target_ - current_) / 240.0f; return {mix_sample(mix_sample(in.left) * current_), mix_sample(mix_sample(in.right) * current_)}; } };
+
 // Per-frame, allocation-free mixer. All methods must run on the audio thread.
 class MixProcessor {
 public:
