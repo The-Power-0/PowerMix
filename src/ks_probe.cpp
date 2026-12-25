@@ -279,7 +279,9 @@ AdapterResolution adapter_anchors(const EndpointTopology& ep,const std::vector<F
         ComPtr<IMMDeviceEnumerator> en;ComPtr<IMMDevice> adapter;ComPtr<IKsControl> control;
         auto hr=CoCreateInstance(__uuidof(MMDeviceEnumerator),nullptr,CLSCTX_ALL,IID_PPV_ARGS(en.GetAddressOf()));
         if(SUCCEEDED(hr))hr=en->GetDevice(a.adapter_id.c_str(),adapter.GetAddressOf());
-        if(SUCCEEDED(hr))hr=adapter->Activate(IID_IKsControl,CLSCTX_ALL,nullptr,reinterpret_cast<void**>(control.GetAddressOf()));
+        // IKsControl IID from Windows SDK ksuuids.h; local value avoids an import-library dependency.
+        constexpr GUID ks_control_iid{0x28F54685,0x06FD,0x11D2,{0xB2,0x7A,0x00,0xA0,0xC9,0x22,0x31,0x96}};
+        if(SUCCEEDED(hr))hr=adapter->Activate(ks_control_iid,CLSCTX_ALL,nullptr,reinterpret_cast<void**>(control.GetAddressOf()));
         o<<",\"activate_hresult\":"<<static_cast<uint32_t>(hr);
         if(FAILED(hr)||!control){o<<"}";continue;}
         auto count_prop=prop(KSPROPSETID_Pin,KSPROPERTY_PIN_CTYPES);
