@@ -2,6 +2,8 @@
 #include "advanced.hpp"
 #include "bridge.hpp"
 #include "tuning.hpp"
+#include "lowlevel.hpp"
+#include "latency_math.hpp"
 #include <thread>
 #include <atomic>
 #include <set>
@@ -245,3 +247,5 @@ std::string probe_audio(const Endpoint& ep,int seconds){
 #include "advanced.inc"
 
 #include "tuning.inc"
+
+#include "lowlevel.inc"

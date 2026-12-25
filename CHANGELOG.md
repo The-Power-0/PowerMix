@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.3 — Low-Level Audio Lab
+
+- Timer-driven exclusive WASAPI with target-padding partial writes and one-shot waitable timers.
+- Dedicated capture/render workers and sustained clock, frame and padding measurements.
+- KS audio filter inventory; opt-in, exact-match-only stopped-pin WaveRT allocation and register metadata.
+- New options 9 and 10; no extra hardware, new drivers, mapped-buffer streaming or VB-Cable required.
+
 ## 0.1.2 — Exclusive Tuning Lab
 
 - Fine 0.25 ms exclusive-period sweep; alternate PCM layouts and silent flag versus zero PCM.

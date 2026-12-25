@@ -1,5 +1,6 @@
 #include "audio.hpp"
 #include "advanced.hpp"
+#include "lowlevel.hpp"
 #include "network.hpp"
 #include "core.hpp"
 #include <windows.h>
@@ -20,12 +21,12 @@ void banner(){
     HANDLE h=GetStdHandle(STD_OUTPUT_HANDLE);CONSOLE_SCREEN_BUFFER_INFO c{};
     bool console=GetConsoleScreenBufferInfo(h,&c)!=0;
     if(console)SetConsoleTextAttribute(h,FOREGROUND_RED|FOREGROUND_INTENSITY);
-    std::cout<<"POWERMIX  |  EXCLUSIVE TUNING LAB  v0.1.2\n";
+    std::cout<<"POWERMIX  |  LOW-LEVEL AUDIO LAB  v0.1.3\n";
     if(console)SetConsoleTextAttribute(h,c.wAttributes);
     std::cout<<"Measure first. Optimize second.\n\n";
 }
 void help(){
-    std::cout<<"PowerMix 0.1.2 - native Windows audio and LAN diagnostics\n"
+    std::cout<<"PowerMix 0.1.3 - native Windows audio and LAN diagnostics\n"
              <<"  PowerMix.exe                 Interactive diagnostic menu\n"
              <<"  PowerMix.exe --scan          Query all active audio endpoints (no streams)\n"
              <<"  PowerMix.exe --probe INDEX [SECONDS]  Run explicit four-mode audio benchmark\n"
@@ -34,6 +35,8 @@ void help(){
              <<"  PowerMix.exe --correlate FILE.wav  Estimate delay between L/reference and R/received\n"
              <<"  PowerMix.exe --advanced MIC HEADPHONES [SECONDS]  Exclusive and paired diagnostics\n"
              <<"  PowerMix.exe --tune MIC HEADPHONES [SWEEP_SECONDS] [VERIFY_SECONDS] [WORKERS]  Fine period search\n"
+             <<"  PowerMix.exe --lowlevel MIC HEADPHONES [SWEEP_SECONDS] [VERIFY_SECONDS]  Timer-driven lab\n"
+             <<"  PowerMix.exe --ks-scan MIC HEADPHONES [--allocate]  KS/WaveRT stopped-pin probe\n"
              <<"  Interactive option 8: exclusive tuning, no virtual cable\n"
              <<"  Interactive option 7: opt-in VB-Cable game bridge (audible)\n"
              <<"  PowerMix.exe --self-test      Portable logic smoke test\n"
@@ -81,7 +84,7 @@ void report(const std::string& kind,const std::string& data) {
     auto sub=std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count()%1000;
     std::ostringstream name;name<<"PowerMix-report-"<<kind<<"-"<<std::put_time(&utc,"%Y%m%dT%H%M%S")<<"-"<<sub<<"Z.json";
     std::ostringstream date;date<<std::put_time(&utc,"%Y-%m-%dT%H:%M:%SZ");
-    auto json=pretty("{\"version\":\"0.1.2\",\"kind\":"+pm::q(kind)+",\"utc\":"+pm::q(date.str())+",\"result\":"+data+"}");
+    auto json=pretty("{\"version\":\"0.1.3\",\"kind\":"+pm::q(kind)+",\"utc\":"+pm::q(date.str())+",\"result\":"+data+"}");
     std::cout<<json<<"\n";
     std::ofstream out(name.str(),std::ios::binary);
     if(!out)throw std::runtime_error("Unable to write report in current folder");
@@ -121,7 +124,7 @@ void advanced(const pm::Endpoint& mic,const pm::Endpoint& headphones,int seconds
 void menu() {
     for(;;) {
         std::cout<<"\n1  Scan audio devices\n2  Test a selected audio device\n3  Listen for LAN benchmark\n"
-                 <<"4  Send LAN benchmark\n5  Analyze stereo acoustic recording\n6  Advanced mic + headphones (exclusive and shared)\n7  Experimental VB-Cable game bridge + mic (optional)\n8  Exclusive latency tuning (recommended)\n0  Exit\n";
+                 <<"4  Send LAN benchmark\n5  Analyze stereo acoustic recording\n6  Advanced mic + headphones (exclusive and shared)\n7  Experimental VB-Cable game bridge + mic (optional)\n8  Exclusive latency tuning\n9  Low-level timer audio lab (recommended)\n10 Kernel Streaming / WaveRT probe\n0  Exit\n";
         try {
             auto choice=ask(L"Select: ");
             if(choice==L"0")return;
@@ -166,6 +169,24 @@ void menu() {
                     report("tuning",pm::tune_audio(mic,hp,sweep.empty()?3:bounded(sweep,2,10),
                         verify.empty()?30:bounded(verify,5,120),workers.empty()?1:bounded(workers,0,4)));
             }
+            else if(choice==L"9"||choice==L"10"){
+                auto eps=pm::endpoints();list_audio(eps);if(eps.empty())continue;
+                const auto& mic=select_endpoint(eps,L"Physical headset microphone number: ",true);
+                const auto& hp=select_endpoint(eps,L"Physical headphones number: ",false);
+                if(choice==L"9"){
+                    auto sweep=ask(L"Seconds per short trial [5]: ");
+                    auto verify=ask(L"Seconds per simultaneous verification [30]: ");
+                    std::cout<<"Close other audio applications. Tests reserve the physical endpoints and play silence. May take several minutes.\n";
+                    if(ask(L"Type YES to begin: ")==L"YES")
+                        report("lowlevel",pm::lowlevel_audio(mic,hp,sweep.empty()?5:bounded(sweep,2,15),
+                            verify.empty()?30:bounded(verify,5,120)));
+                }else{
+                    std::cout<<"Read-only KS filter and pin enumeration. Optional stopped-pin allocation requires an exact unique endpoint match.\n"
+                             <<"Allocation can temporarily reserve the audio device. No stream is started, no mapped data is accessed.\n";
+                    bool allocate=ask(L"Type ALLOCATE to include experimental stopped-pin allocation, or Enter for inventory only: ")==L"ALLOCATE";
+                    report("ks",pm::ks_inventory(mic,hp,allocate));
+                }
+            }
             else std::cout<<"Unknown choice.\n";
         } catch(const std::exception& e){if(!std::wcin)return;std::cerr<<"Error: "<<e.what()<<"\n";}
     }
@@ -198,6 +219,19 @@ int wmain(int argc,wchar_t** argv) {
             report("tuning",pm::tune_audio(eps[size_t(m-1)],eps[size_t(r-1)],
                 argc>=5?bounded(argv[4],2,10):3,argc>=6?bounded(argv[5],5,120):30,
                 argc>=7?bounded(argv[6],0,4):1));
+        }
+        else if(cmd==L"--lowlevel"&&argc>=4&&argc<=6){
+            COM com;auto eps=pm::endpoints();list_audio(eps);
+            if(eps.empty())throw std::runtime_error("No endpoints");
+            int m=bounded(argv[2],1,int(eps.size())),r=bounded(argv[3],1,int(eps.size()));
+            report("lowlevel",pm::lowlevel_audio(eps[size_t(m-1)],eps[size_t(r-1)],
+                argc>=5?bounded(argv[4],2,15):5,argc>=6?bounded(argv[5],5,120):30));
+        }
+        else if(cmd==L"--ks-scan"&&(argc==4||(argc==5&&std::wstring(argv[4])==L"--allocate"))){
+            COM com;auto eps=pm::endpoints();list_audio(eps);
+            if(eps.empty())throw std::runtime_error("No endpoints");
+            int m=bounded(argv[2],1,int(eps.size())),r=bounded(argv[3],1,int(eps.size()));
+            report("ks",pm::ks_inventory(eps[size_t(m-1)],eps[size_t(r-1)],argc==5));
         }
         else if(cmd==L"--listen"&&(argc==3||argc==4))pm::listen_lan(ascii(argv[2]),argc==4?bounded(argv[3],10,600):120);
         else if(cmd==L"--ping"&&argc==3)report("lan",pm::ping_lan(ascii(argv[2])));

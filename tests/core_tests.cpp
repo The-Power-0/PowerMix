@@ -1,6 +1,7 @@
 #include "core.hpp"
 #include "bridge.hpp"
 #include "tuning.hpp"
+#include "latency_math.hpp"
 #include <iostream>
 #include <random>
 int main() {
@@ -38,6 +39,13 @@ int main() {
         require(!pm::progression_ok(pm::frame_progress_ratio(159712,44100,5)),"slow render rejection");
         require(pm::rank_less({3.333,4,1},{3.333,5,0}),"prefer lower aggregate period");
         require(pm::rank_less({3.333,4,0},{3.333,4,1}),"prefer simpler format when tied");
+        require(pm::queue_write_frames(720,48,144)==96,"partial queue fill");
+        require(pm::queue_write_frames(720,144,144)==0,"already at target");
+        require(pm::queue_write_frames(720,300,144)==0,"never overfill target");
+        require(pm::queue_write_frames(240,100,720)==140,"clamp to physical buffer");
+        require(pm::queue_write_frames(240,241,144)==0,"invalid padding");
+        require(pm::duration_frames(2.5,48000)==120,"target frame conversion");
+        require(pm::realtime_progress(.9996)&&!pm::realtime_progress(.9632),"one-percent clock progression");
         std::cout<<"Core tests passed\n"; return 0;
     } catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

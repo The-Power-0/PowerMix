@@ -2,7 +2,25 @@
 
 **Native Windows audio control and ultra-low-latency LAN voice — without additional hardware.**
 
-## v0.1.2 — Exclusive Tuning Lab (recommended)
+## v0.1.3 — Low-Level Audio Lab (recommended)
+
+0.1.2 found a functional 3 ms capture / 5 ms render candidate, but no strict long-test pair; 5 ms playback was less reliable with explicit zero PCM than with the silent flag. This release investigates alternatives instead of assuming the 8 ms combined nominal periods are real-world latency.
+
+### Option 9: timer-driven WASAPI experiment
+
+1. Close CS2, Mumble and other audio clients. Plug in the EPOS H3.
+2. Run PowerMix.exe, choose **9**, and select the physical Realtek Microphone and Headphones.
+3. Use defaults (5 seconds per sweep, 30 seconds per paired verification) and type YES. Wait several minutes; share **PowerMix-report-lowlevel-*.json** privately.
+4. The lab compares the dedicated-thread event-driven baseline (silent flag and explicit zero PCM playback) to timer-driven exclusive mode (1 ms or 0.5 ms one-shot waitable timer, explicit zero PCM). It sweeps queue targets from 2 to 10 ms, with different device-period/capacity requests. The renderer only fills missing frames up to the target, not the entire allocated capacity. Capture is compared using actual returned packet sizes and timestamps.
+5. Reports include pre/post-write padding percentiles, actual transferred frames, poll timing, zero-padding/starvation indicators, and driver clock progression. The timer candidate requires 99–101% frame/clock progression with no discontinuities, timestamp errors, zero padding after warmup or wait timeouts. The stricter grade additionally requires no late timer wakes and MMCSS. The independent-thread duplex verification measures time overlap. No live voice, game audio, physical acoustic latency measurement or driver install is involved. The existing event baseline retains 0.1.2's less restrictive clock tolerance; compare raw measurements rather than treating grades as identical.
+
+### Option 10: Kernel Streaming and WaveRT discovery
+
+Choose **10**, select the same physical endpoints, and type **ALLOCATE** for an explicit stopped-pin buffer experiment (or Enter for read-only inventory). Close other audio clients beforehand. Export **PowerMix-report-ks-*.json**. The program enumerates present KS audio filters and queries pin dataflow, communication, counts, streaming interfaces and mediums. The optional allocation experiment attempts 1/2/3/5/10 ms cyclic buffers only if a unique host pin matches the selected endpoint's exact connected topology ID; if uncertain it skips, rather than guessing based on a device name. It checks STOP state, queries notification support, attempts the driver buffer property, reads hardware-latency metadata and checks whether the position register can be mapped. It never starts the KS pin, reads/writes the mapped DMA buffer, dereferences a hardware register or changes a device setting. Allocations are released with the pin. The report omits unique device IDs, paths and pointers. An allocation or mapped register is not a functional streaming test or actual latency measurement. Direct WaveRT ring streaming is deferred until we know the driver's capabilities. No new or modified device drivers needed.
+
+CLI: `PowerMix.exe --lowlevel MIC_INDEX HEADPHONE_INDEX [SWEEP_SECONDS] [VERIFY_SECONDS]` or `PowerMix.exe --ks-scan MIC_INDEX HEADPHONE_INDEX [--allocate]`.
+
+## v0.1.2 — Exclusive Tuning Lab
 
 The Lenovo 0.1.1 test validated 160-frame capture (3.333 ms) and 240-frame playback (5 ms) at 48 kHz stereo PCM16 simultaneously. The advertised 3 ms render period opened but stalled. This release searches intermediate periods; it does not assume 3 ms is achievable.
 
@@ -126,6 +144,7 @@ The portable core tests also compile on Linux (the application requires Windows)
 | 0.1.0 | Latency Lab, device discovery, shared-mode tests, LAN diagnostics |
 | 0.1.1 | Advanced exclusive and paired tests, experimental VB-Cable bridge |
 | 0.1.2 | Fine exclusive-period tuning, clock progression and synthetic CPU verification |
+| 0.1.3 | Timer-driven exclusive partial writes, KS/WaveRT stopped-pin capability probes |
 | 0.2.0 | Direct peer-to-peer PCM voice, secure transport, shared playback |
 | 0.3.0 | Adaptive buffering, packet loss handling, clock drift correction |
 | 0.4.0 | Same-room acoustic synchronization and measured end-to-end validation |
