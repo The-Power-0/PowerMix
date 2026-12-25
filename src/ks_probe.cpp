@@ -4,11 +4,11 @@
 #include "wavert_math.hpp"
 #include <chrono>
 #include <thread>
-#include <avrt.h>
 #include <optional>
 #include <map>
 #include <iostream>
 #include <windows.h>
+#include <avrt.h>
 #include <winioctl.h>
 #include <mmreg.h>
 #include <initguid.h>
