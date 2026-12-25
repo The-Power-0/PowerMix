@@ -1,6 +1,7 @@
 #include "lowlevel.hpp"
 #include "core.hpp"
 #include <windows.h>
+#include <winioctl.h>
 #include <mmreg.h>
 #include <initguid.h>
 #include <ks.h>
@@ -114,7 +115,7 @@ IoResult property(HANDLE handle,void* input,DWORD in_size,void* output,DWORD out
     }
     // Never free a request buffer while an asynchronous driver request is pending.
     CancelIoEx(handle,&ov);GetOverlappedResult(handle,&ov,&n,TRUE);
-    return {false,0,wait==WAIT_TIMEOUT?ERROR_TIMEOUT:ERROR_OPERATION_ABORTED};
+    return {false,0,static_cast<DWORD>(wait==WAIT_TIMEOUT?ERROR_TIMEOUT:ERROR_OPERATION_ABORTED)};
 }
 KSPROPERTY prop(const GUID& set,ULONG id){return {set,id,KSPROPERTY_TYPE_GET};}
 KSP_PIN pin_prop(ULONG id,ULONG pin){
@@ -205,10 +206,10 @@ std::string allocation_trial(const Filter& filter,const CandidatePin& p,unsigned
     auto sr=property(pin.h,&sp,sizeof(sp),&state,sizeof(state));
     o<<",\"state_query_error\":"<<sr.error<<",\"stopped\":"<<(sr.ok&&state==KSSTATE_STOP?"true":"false");
     if(!sr.ok||state!=KSSTATE_STOP){o<<",\"skipped\":\"STOP state not confirmed\"}";return o.str();}
-    BOOL notification=FALSE;auto np=prop(KSPROPSETID_RTAudio,KSPROPERTY_RTAUDIO_QUERY_NOTIFICATION_SUPPORT);
+    BOOL notification=FALSE;auto np=prop(KSPROPSETID_RtAudio,KSPROPERTY_RTAUDIO_QUERY_NOTIFICATION_SUPPORT);
     auto nr=property(pin.h,&np,sizeof(np),&notification,sizeof(notification));
     o<<",\"notification_supported\":"<<(nr.ok?(notification?"true":"false"):"null")<<",\"notification_query_error\":"<<nr.error;
-    KSRTAUDIO_BUFFER_PROPERTY bp{};bp.Property=prop(KSPROPSETID_RTAudio,KSPROPERTY_RTAUDIO_BUFFER);
+    KSRTAUDIO_BUFFER_PROPERTY bp{};bp.Property=prop(KSPROPSETID_RtAudio,KSPROPERTY_RTAUDIO_BUFFER);
     bp.BaseAddress=nullptr;bp.RequestedBufferSize=frames*w.nBlockAlign;
     KSRTAUDIO_BUFFER buffer{};
     auto br=property(pin.h,&bp,sizeof(bp),&buffer,sizeof(buffer));
@@ -217,14 +218,14 @@ std::string allocation_trial(const Filter& filter,const CandidatePin& p,unsigned
         o<<",\"mapping_available\":true,\"actual_buffer_bytes\":"<<buffer.ActualBufferSize
          <<",\"actual_buffer_ms\":"<<number(double(buffer.ActualBufferSize)*1000.0/w.nAvgBytesPerSec)
          <<",\"memory_barrier_required\":"<<(buffer.CallMemoryBarrier?"true":"false");
-        KSRTAUDIO_HWLATENCY latency{};auto lp=prop(KSPROPSETID_RTAudio,KSPROPERTY_RTAUDIO_HWLATENCY);
+        KSRTAUDIO_HWLATENCY latency{};auto lp=prop(KSPROPSETID_RtAudio,KSPROPERTY_RTAUDIO_HWLATENCY);
         auto lr=property(pin.h,&lp,sizeof(lp),&latency,sizeof(latency));
         o<<",\"hardware_latency_query_error\":"<<lr.error;
         if(lr.ok)o<<",\"hardware_fifo_bytes\":"<<latency.FifoSize
                  <<",\"fifo_duration_ms\":"<<number(double(latency.FifoSize)*1000.0/w.nAvgBytesPerSec)
                  <<",\"chipset_delay_ms\":"<<number(latency.ChipsetDelay/10000.0)
                  <<",\"codec_delay_ms\":"<<number(latency.CodecDelay/10000.0);
-        KSRTAUDIO_HWREGISTER_PROPERTY rp{};rp.Property=prop(KSPROPSETID_RTAudio,KSPROPERTY_RTAUDIO_POSITIONREGISTER);
+        KSRTAUDIO_HWREGISTER_PROPERTY rp{};rp.Property=prop(KSPROPSETID_RtAudio,KSPROPERTY_RTAUDIO_POSITIONREGISTER);
         KSRTAUDIO_HWREGISTER reg{};auto rr=property(pin.h,&rp,sizeof(rp),&reg,sizeof(reg));
         o<<",\"position_register_query_error\":"<<rr.error
          <<",\"position_register_mapped\":"<<(rr.ok&&reg.Register?"true":"false");
