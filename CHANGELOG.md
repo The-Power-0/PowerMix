@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.6 — Direct WaveRT streaming lab
+
+- Resolve ambiguous playback host/offload pins via the driver audio engine descriptor.
+- Isolated active KS notification-buffer capture packet metadata and silent playback tests; explicit state transitions and cleanup.
+- Conservative 5 to 0.5 ms request sweep with independent packet/presentation progression, DMA timing and duplex verification; high-MMCSS WASAPI diagnostic fallback.
+- Progress journal, no raw position register read or microphone PCM storage/monitoring. Option 12 requires explicit RUN.
+
 ## 0.1.5 — Scheduling recovery
 
 - Run event-driven scheduling first in isolated child jobs; disable crashing shared device clock survey by default.

@@ -29,7 +29,7 @@ inline std::wstring quote_windows_arg(const std::wstring& arg){
     out.append(slash*2,L'\\');out+=L'"';return out;
 }
 struct ChildResult { bool ok=false;std::string json; };
-inline ChildResult child(const Endpoint& mic,const Endpoint& hp,int seconds,int stage){
+inline ChildResult child(const Endpoint& mic,const Endpoint& hp,int seconds,int stage,const wchar_t* worker=L"--schedule-stage"){
     auto fail=[](const std::string& msg,DWORD error){return ChildResult{false,"{\"error\":"+q(msg)+",\"win32_error\":"+std::to_string(error)+"}"};};
     wchar_t dir[MAX_PATH]{},file[MAX_PATH]{};
     auto len=GetTempPathW(MAX_PATH,dir);
@@ -40,7 +40,7 @@ inline ChildResult child(const Endpoint& mic,const Endpoint& hp,int seconds,int 
     DWORD n=GetModuleFileNameW(nullptr,exe.data(),DWORD(exe.size()));
     if(!n||n>=exe.size())return fail("Executable path unavailable",GetLastError());
     exe.resize(n);
-    std::wstring command=quote_windows_arg(exe)+L" --schedule-stage "+quote_windows_arg(mic.id)+L" "+quote_windows_arg(hp.id)+L" "+
+    std::wstring command=quote_windows_arg(exe)+L" "+worker+L" "+quote_windows_arg(mic.id)+L" "+quote_windows_arg(hp.id)+L" "+
         std::to_wstring(seconds)+L" "+std::to_wstring(stage)+L" "+quote_windows_arg(temp.path.wstring());
     // Keep the worker lifetime scoped to the parent so closing PowerMix also
     // closes an active worker. Do not launch when that guarantee is unavailable.
@@ -111,4 +111,77 @@ inline std::string scheduling_supervised(const Endpoint& mic,const Endpoint& hp,
     o<<"],\"note\":\"Exclusive event scheduling first. Shared device-position probe is opt-in, isolated and last. No mapped KS buffer streaming, acoustic latency, or game load measurement.\"}";
     return o.str();
 }
+// Active WaveRT tests use the same process boundary and per-stage checkpointing
+// as the proven v0.1.5 scheduling recovery. No guessed pin IDs or paths cross it.
+inline std::string wavert_supervised(const Endpoint& mic,const Endpoint& hp,int seconds){
+    if(!mic.capture||hp.capture||seconds<3||seconds>30)throw std::runtime_error("Invalid WaveRT endpoints or duration");
+    std::ostringstream filename;filename<<"PowerMix-wavert-progress-"
+        <<std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count()
+        <<"-"<<GetCurrentProcessId()<<".jsonl";
+    std::ofstream journal(filename.str(),std::ios::binary|std::ios::trunc);
+    if(!journal)throw std::runtime_error("Cannot create WaveRT progress log");
+    auto checkpoint=[&](const std::string& line){journal<<line<<"\n"<<std::flush;if(!journal)throw std::runtime_error("Cannot write WaveRT progress log");};
+    std::cout<<"Progress log: "<<filename.str()<<"\n"<<std::flush;
+    std::ostringstream o;o<<"{\"microphone\":"<<q(mic.name)<<",\"headphones\":"<<q(hp.name)<<",\"seconds_per_trial\":"<<seconds
+        <<",\"worker_process_isolation\":true,\"journal\":"<<q(filename.str())<<",\"stages\":[";
+    bool first=true;
+    auto run=[&](const std::string& label,int stage,int duration,const wchar_t* worker=L"--wavert-stage"){
+        if(!first)o<<",";first=false;
+        auto key="{\"stage\":"+q(label);
+        std::cout<<"  "<<label<<" ... "<<std::flush;
+        checkpoint(key+",\"status\":\"started\"}");
+        auto r=schedule_detail::child(mic,hp,duration,stage,worker);
+        auto line=key+",\"status\":"+q(r.ok?"completed":"worker_failed")+",\"result\":"+r.json+"}";
+        o<<line;checkpoint(line);
+        std::cout<<(r.ok?"completed":"worker failed; report preserved")<<"\n"<<std::flush;
+        return r;
+    };
+    // A child returns an explicit top-level grade; do not confuse successful
+    // process exit or stopped allocation with verified active streaming.
+    auto pass=[](const schedule_detail::ChildResult& r){
+        return r.ok&&r.json.starts_with("{\"active_verified\":true,");
+    };
+    auto discovery=run("stopped_inventory_and_allocation",0,seconds);
+    int best_capture=-1,best_render=-1;
+    bool capture_worker_crashed=false,render_worker_crashed=false;
+    const char* sizes[]={"5ms","2ms","1ms","0.5ms"};
+    if(discovery.ok){
+        for(int i=0;i<4;i++){
+            auto r=run(std::string("capture_")+sizes[i],1+i,seconds);
+            if(!r.ok)capture_worker_crashed=true;
+            if(!pass(r))break;
+            best_capture=i;
+        }
+        // Normal diagnostic failures are independent. After a native process
+        // failure, do not start any other experimental direct RUN trial.
+        for(int i=0;i<4&&!capture_worker_crashed;i++){
+            auto r=run(std::string("render_")+sizes[i],5+i,seconds);
+            if(!r.ok)render_worker_crashed=true;
+            if(!pass(r))break;
+            best_render=i;
+        }
+    }
+    bool direct_pair=false;int pair_capture=-1,pair_render=-1;
+    if(best_capture>=0&&best_render>=0&&!capture_worker_crashed&&!render_worker_crashed){
+        auto r=run(std::string("duplex_")+sizes[best_capture]+"_"+sizes[best_render],9+best_capture*4+best_render,std::max(10,seconds));
+        if(pass(r)){direct_pair=true;pair_capture=best_capture;pair_render=best_render;}
+        else if(r.ok&&(best_capture>0||best_render>0)){
+            int a=std::max(0,best_capture-1),b=std::max(0,best_render-1);
+            r=run(std::string("duplex_conservative_")+sizes[a]+"_"+sizes[b],9+a*4+b,std::max(10,seconds));
+            if(pass(r)){direct_pair=true;pair_capture=a;pair_render=b;}
+        }
+    }
+    bool fallback=!direct_pair;
+    if(fallback)run("wasapi_exclusive_high_mmcss_fallback",1,std::max(10,seconds),L"--schedule-stage");
+    const int frames[]={240,96,48,24};
+    o<<"],\"best_capture_requested_frames\":"<<(best_capture<0?"null":std::to_string(frames[best_capture]))
+      <<",\"best_render_requested_frames\":"<<(best_render<0?"null":std::to_string(frames[best_render]))
+      <<",\"verified_duplex\":"<<(direct_pair?"true":"false")
+      <<",\"duplex_capture_requested_frames\":"<<(pair_capture<0?"null":std::to_string(frames[pair_capture]))
+      <<",\"duplex_render_requested_frames\":"<<(pair_render<0?"null":std::to_string(frames[pair_render]))
+      <<",\"wasapi_fallback_attempted\":"<<(fallback?"true":"false")
+      <<",\"note\":\"Diagnostic only: active direct WaveRT capture packet metadata and silent render, no recorded/monitored voice or game audio. Smaller sizes tested only after a functional larger size. Buffer duration is not acoustic latency. No new driver or system configuration changes.\"}";
+    return o.str();
+}
+
 }

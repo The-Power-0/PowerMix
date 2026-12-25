@@ -22,12 +22,12 @@ void banner(){
     HANDLE h=GetStdHandle(STD_OUTPUT_HANDLE);CONSOLE_SCREEN_BUFFER_INFO c{};
     bool console=GetConsoleScreenBufferInfo(h,&c)!=0;
     if(console)SetConsoleTextAttribute(h,FOREGROUND_RED|FOREGROUND_INTENSITY);
-    std::cout<<"POWERMIX  |  NATIVE AUDIO LAB  v0.1.5\n";
+    std::cout<<"POWERMIX  |  NATIVE AUDIO LAB  v0.1.6\n";
     if(console)SetConsoleTextAttribute(h,c.wAttributes);
     std::cout<<"Measure first. Optimize second.\n\n";
 }
 void help(){
-    std::cout<<"PowerMix 0.1.5 - native Windows audio and LAN diagnostics\n"
+    std::cout<<"PowerMix 0.1.6 - native Windows audio and LAN diagnostics\n"
              <<"  PowerMix.exe                 Interactive diagnostic menu\n"
              <<"  PowerMix.exe --scan          Query all active audio endpoints (no streams)\n"
              <<"  PowerMix.exe --probe INDEX [SECONDS]  Run explicit four-mode audio benchmark\n"
@@ -38,6 +38,7 @@ void help(){
              <<"  PowerMix.exe --tune MIC HEADPHONES [SWEEP_SECONDS] [VERIFY_SECONDS] [WORKERS]  Fine period search\n"
              <<"  PowerMix.exe --lowlevel MIC HEADPHONES [SWEEP_SECONDS] [VERIFY_SECONDS]  Timer-driven lab\n"
              <<"  PowerMix.exe --ks-scan MIC HEADPHONES [--allocate]  KS topology + WaveRT allocation\n"
+             <<"  PowerMix.exe --wavert MIC HEADPHONES [SECONDS] --run  Isolated active WaveRT lab\n"
              <<"  PowerMix.exe --schedule MIC HEADPHONES [SECONDS] [--experimental-clock]  Isolated scheduling lab\n"
              <<"  Interactive option 8: exclusive tuning, no virtual cable\n"
              <<"  Interactive option 7: opt-in VB-Cable game bridge (audible)\n"
@@ -86,7 +87,7 @@ void report(const std::string& kind,const std::string& data) {
     auto sub=std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count()%1000;
     std::ostringstream name;name<<"PowerMix-report-"<<kind<<"-"<<std::put_time(&utc,"%Y%m%dT%H%M%S")<<"-"<<sub<<"Z.json";
     std::ostringstream date;date<<std::put_time(&utc,"%Y-%m-%dT%H:%M:%SZ");
-    auto json=pretty("{\"version\":\"0.1.5\",\"kind\":"+pm::q(kind)+",\"utc\":"+pm::q(date.str())+",\"result\":"+data+"}");
+    auto json=pretty("{\"version\":\"0.1.6\",\"kind\":"+pm::q(kind)+",\"utc\":"+pm::q(date.str())+",\"result\":"+data+"}");
     std::cout<<json<<"\n";
     std::ofstream out(name.str(),std::ios::binary);
     if(!out)throw std::runtime_error("Unable to write report in current folder");
@@ -126,7 +127,7 @@ void advanced(const pm::Endpoint& mic,const pm::Endpoint& headphones,int seconds
 void menu() {
     for(;;) {
         std::cout<<"\n1  Scan audio devices\n2  Test a selected audio device\n3  Listen for LAN benchmark\n"
-                 <<"4  Send LAN benchmark\n5  Analyze stereo acoustic recording\n6  Advanced mic + headphones (exclusive and shared)\n7  Experimental VB-Cable game bridge + mic (optional)\n8  Exclusive latency tuning\n9  Low-level timer audio lab\n10 Kernel Streaming topology + WaveRT probe (recommended)\n11 Scheduling and driver clock lab\n0  Exit\n";
+                 <<"4  Send LAN benchmark\n5  Analyze stereo acoustic recording\n6  Advanced mic + headphones (exclusive and shared)\n7  Experimental VB-Cable game bridge + mic (optional)\n8  Exclusive latency tuning\n9  Low-level timer audio lab\n10 Kernel Streaming topology + WaveRT probe (recommended)\n11 Scheduling and driver clock lab\n12 Direct WaveRT streaming lab (experimental)\n0  Exit\n";
         try {
             auto choice=ask(L"Select: ");
             if(choice==L"0")return;
@@ -171,7 +172,7 @@ void menu() {
                     report("tuning",pm::tune_audio(mic,hp,sweep.empty()?3:bounded(sweep,2,10),
                         verify.empty()?30:bounded(verify,5,120),workers.empty()?1:bounded(workers,0,4)));
             }
-            else if(choice==L"9"||choice==L"10"||choice==L"11"){
+            else if(choice==L"9"||choice==L"10"||choice==L"11"||choice==L"12"){
                 auto eps=pm::endpoints();list_audio(eps);if(eps.empty())continue;
                 const auto& mic=select_endpoint(eps,L"Physical headset microphone number: ",true);
                 const auto& hp=select_endpoint(eps,L"Physical headphones number: ",false);
@@ -182,6 +183,13 @@ void menu() {
                     if(ask(L"Type YES to begin: ")==L"YES")
                         report("lowlevel",pm::lowlevel_audio(mic,hp,sweep.empty()?5:bounded(sweep,2,15),
                             verify.empty()?30:bounded(verify,5,120)));
+                }else if(choice==L"12"){
+                    auto seconds=ask(L"Seconds per active buffer test [5]: ");
+                    std::cout<<"Experimental native WaveRT RUN. Close CS2, Mumble and other audio apps. Lower headphone volume.\n"
+                        <<"Capture packet metadata is inspected; PCM playback is zero-filled. No microphone audio is read, saved or monitored.\n"
+                        <<"A driver fault could still affect Windows itself despite separate worker processes.\n";
+                    if(ask(L"Type RUN to proceed: ")==L"RUN")
+                        report("wavert",pm::wavert_supervised(mic,hp,seconds.empty()?5:bounded(seconds,3,30)));
                 }else if(choice==L"11"){
                     auto seconds=ask(L"Seconds per scheduling profile [20]: ");
                     std::cout<<"Five isolated paired profiles, silent playback and discarded capture. Shared hardware-clock probe is disabled by default. Close other audio apps before starting.\n";
@@ -241,11 +249,11 @@ int wmain(int argc,wchar_t** argv) {
             report("lowlevel",pm::lowlevel_audio(eps[size_t(m-1)],eps[size_t(r-1)],
                 argc>=5?bounded(argv[4],2,15):5,argc>=6?bounded(argv[5],5,120):30));
         }
-        else if(cmd==L"--schedule-stage"&&argc==7){
+        else if((cmd==L"--schedule-stage"||cmd==L"--wavert-stage")&&argc==7){
             SetErrorMode(SEM_FAILCRITICALERRORS|SEM_NOGPFAULTERRORBOX|SEM_NOOPENFILEERRORBOX);
             // Synthetic worker exit/success: CI validates isolation without hardware.
-            if(std::wstring(argv[5])==L"7")ExitProcess(0xE0000123u);
-            if(std::wstring(argv[5])==L"8"){
+            if(cmd==L"--schedule-stage"&&std::wstring(argv[5])==L"7")ExitProcess(0xE0000123u);
+            if(cmd==L"--schedule-stage"&&std::wstring(argv[5])==L"8"){
                 std::ofstream result(std::filesystem::path(argv[6]),std::ios::binary|std::ios::trunc);
                 result<<"{\"test\":true}";result.close();return result?0:1;
             }
@@ -253,7 +261,8 @@ int wmain(int argc,wchar_t** argv) {
             const pm::Endpoint* mic=nullptr;const pm::Endpoint* hp=nullptr;
             for(const auto& ep:eps){if(ep.id==argv[2]&&ep.capture)mic=&ep;if(ep.id==argv[3]&&!ep.capture)hp=&ep;}
             if(!mic||!hp)throw std::runtime_error("Selected endpoint no longer active");
-            auto json=pm::scheduling_stage(*mic,*hp,bounded(argv[4],5,120),bounded(argv[5],0,6));
+            auto json=cmd==L"--wavert-stage"?pm::wavert_stage(*mic,*hp,bounded(argv[4],3,30),bounded(argv[5],0,24)):
+                pm::scheduling_stage(*mic,*hp,bounded(argv[4],5,120),bounded(argv[5],0,6));
             std::ofstream result(std::filesystem::path(argv[6]),std::ios::binary|std::ios::trunc);
             if(!result)throw std::runtime_error("Worker output unavailable");
             result<<json;result.close();if(!result)throw std::runtime_error("Worker report write failed");
@@ -263,6 +272,12 @@ int wmain(int argc,wchar_t** argv) {
             if(eps.empty())throw std::runtime_error("No endpoints");
             int m=bounded(argv[2],1,int(eps.size())),r=bounded(argv[3],1,int(eps.size()));
             report("schedule",pm::scheduling_supervised(eps[size_t(m-1)],eps[size_t(r-1)],argc>=5?bounded(argv[4],5,120):20,argc==6));
+        }
+        else if(cmd==L"--wavert"&&((argc==5&&std::wstring(argv[4])==L"--run")||(argc==6&&std::wstring(argv[5])==L"--run"))){
+            COM com;auto eps=pm::endpoints();list_audio(eps);
+            if(eps.empty())throw std::runtime_error("No endpoints");
+            int m=bounded(argv[2],1,int(eps.size())),r=bounded(argv[3],1,int(eps.size()));
+            report("wavert",pm::wavert_supervised(eps[size_t(m-1)],eps[size_t(r-1)],argc==6?bounded(argv[4],3,30):5));
         }
         else if(cmd==L"--ks-scan"&&(argc==4||(argc==5&&std::wstring(argv[4])==L"--allocate"))){
             COM com;auto eps=pm::endpoints();list_audio(eps);

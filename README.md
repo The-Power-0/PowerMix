@@ -2,6 +2,23 @@
 
 **Native Windows audio control and ultra-low-latency LAN voice — without additional hardware.**
 
+## v0.1.6 — Direct WaveRT streaming lab (experimental)
+
+The v0.1.5 Lenovo report mapped both adapter topology anchors and confirmed a unique microphone WaveRT pin. Notification allocation rounded a 0.5 ms request to a 0.667 ms two-packet ring; ordinary allocations rounded to 10.667 ms. Playback had two reachable input pins. v0.1.6 queries the KS audio-engine node and its descriptor to select the host pin (not the offload pin) only if the descriptor explains all competing candidates. Otherwise playback remains unavailable.
+
+### Option 12 — active native tests
+
+Close CS2/Mumble, lower headphone volume, plug in the physical headset, launch PowerMix, choose **12**, select microphone and headphones, use **5 seconds** and type **RUN**. Experimental kernel audio driver faults are not necessarily contained by process isolation, even though ordinary worker crashes and timeouts are isolated.
+
+- Read-only graph/descriptor discovery and stopped buffer allocation first.
+- Independent capture and render requests of 5, 2, 1 and 0.5 ms at 48 kHz (two-notification cyclic buffer), descending only while each previous request demonstrates functional real-time progression. Actual allocated sizes are reported.
+- Each active trial re-resolves device topology, confirms STOP, checks notification support, allocates, registers an event, transitions ACQUIRE/PAUSE/RUN, and stops/unregisters/closes on exit. No raw position register dereference. Render is entirely zero-filled before RUN; no live PCM writes, microphone sample copying, audio monitoring or storage.
+- Report DMA event timing, packet count, capture packet metadata/timestamp age where available, and presentation/position data. Packetized playback uses SETWRITEPACKET if accepted; unsupported legacy cyclic playback remains silent. Functional grading requires independently verified progression; strict also checks notification coalescing and MMCSS. Not a measurement of physical acoustic latency.
+- Best functional capture/render request pair is tested concurrently, with a conservative retry when appropriate. If no verified duplex pair, an isolated high-MMCSS WASAPI diagnostic is attempted instead; this is not automatic game/voice routing.
+- Worker process faults, timeouts, and incremental results are saved to a progress journal. Send **PowerMix-report-wavert-*.json** and, if a worker fails, **PowerMix-wavert-progress-*.jsonl**.
+
+CLI: `PowerMix.exe --wavert MIC_INDEX HEADPHONE_INDEX [SECONDS] --run`. Option 10 stays a stopped-pin probe; option 11 remains the isolated scheduling lab. No new device drivers, virtual cables or live voice transport required.
+
 ## v0.1.5 — Scheduling recovery and KS adapter mapping
 
 On the Lenovo, option 11 in v0.1.4 closed the program during the shared-mode device clock survey. The precise native exception is unknown. **Option 11 now skips that probe by default** and runs the five event-driven scheduling profiles first, each in an isolated child process. The parent records worker errors, Windows process exit codes and timeout failures, keeps a flushed JSONL progress journal in the current folder, and produces an aggregate PowerMix-report-schedule JSON report. A failed worker skips subsequent related profiles. Closing the parent kills its child job. An optional CLI-only `--schedule MIC_INDEX HEADPHONE_INDEX SECONDS --experimental-clock` runs the shared hardware clock probes last in separate processes; do not use this for the routine Lenovo retest.
@@ -175,6 +192,7 @@ The portable core tests also compile on Linux (the application requires Windows)
 | 0.1.0 | Latency Lab, device discovery, shared-mode tests, LAN diagnostics |
 | 0.1.1 | Advanced exclusive and paired tests, experimental VB-Cable bridge |
 | 0.1.2 | Fine exclusive-period tuning, clock progression and synthetic CPU verification |
+| 0.1.6 | Active isolated WaveRT notification streaming, engine role resolution and diagnostic fallback |
 | 0.1.5 | Isolated scheduling worker recovery, incremental journal and adapter physical-link resolution |
 | 0.1.4 | Directional KS topology mapping, sub-ms WaveRT allocation, device clock and scheduling lab |
 | 0.1.3 | Timer-driven exclusive partial writes, KS/WaveRT stopped-pin capability probes |

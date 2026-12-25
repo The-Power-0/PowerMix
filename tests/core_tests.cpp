@@ -3,6 +3,7 @@
 #include "tuning.hpp"
 #include "latency_math.hpp"
 #include "ks_graph.hpp"
+#include "wavert_math.hpp"
 #include <iostream>
 #include <random>
 int main() {
@@ -57,6 +58,15 @@ int main() {
         pm::ks_edge(graph,wave,unrelated);
         require(pm::ks_reachable(graph,{mic},false).contains(unrelated),"branch retained for ambiguity detection");
         require(pm::ks_probe_frames()==std::vector<unsigned>{24,48,72,96,120,144,192,240,480},"half-ms to ten-ms probe sweep");
+        require(pm::valid_notification_ring(256,8,192,384000),"aligned notification ring");
+        require(!pm::valid_notification_ring(250,8,192,384000),"misaligned ring rejected");
+        require(!pm::valid_notification_ring(128,8,192,384000),"undersized ring rejected");
+        require(!pm::valid_notification_ring(0,8,0,384000),"empty ring rejected");
+        require(pm::packet_delta(0,UINT32_MAX)==1,"packet counter wraps");
+        require(!pm::sane_packet_delta(pm::packet_delta(5,6),16,.001,48000),"backward packet rejected");
+        require(pm::sane_packet_delta(3,16,.001,48000),"plausible packet advance");
+        require(pm::realtime_packet_progress(pm::packet_progress(15000,16,48000,5)),"sub-ms packet realtime progress");
+        require(!pm::realtime_packet_progress(pm::packet_progress(5000,16,48000,5)),"stalled/slow packets rejected");
         std::cout<<"Core tests passed\n"; return 0;
     } catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

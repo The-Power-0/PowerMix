@@ -1,0 +1,295 @@
+// Included inside ks_probe.cpp's anonymous namespace. Active trials run only
+// inside an isolated process and only on a newly resolved host streaming pin.
+using RtClock=std::chrono::steady_clock;
+struct ActiveResult{
+    bool functional=false,strict=false,started=false;
+    RtClock::time_point start{},end{};
+    std::string json;
+};
+struct ActiveIo {
+    KsHandle completion{CreateEventW(nullptr,TRUE,FALSE,nullptr)};
+    IoResult call(HANDLE handle,void* request,DWORD request_size,void* data,DWORD size){
+        if(!completion.valid())return {false,0,GetLastError()};
+        ResetEvent(completion.h);OVERLAPPED ov{};ov.hEvent=completion.h;DWORD bytes=0;
+        if(DeviceIoControl(handle,IOCTL_KS_PROPERTY,request,request_size,data,size,&bytes,&ov))return {true,bytes,0};
+        DWORD error=GetLastError();if(error!=ERROR_IO_PENDING)return {false,bytes,error};
+        auto wait=WaitForSingleObject(completion.h,1500);
+        if(wait==WAIT_OBJECT_0){
+            BOOL ok=GetOverlappedResult(handle,&ov,&bytes,FALSE);
+            return {ok!=FALSE,bytes,ok?0:GetLastError()};
+        }
+        CancelIoEx(handle,&ov);GetOverlappedResult(handle,&ov,&bytes,TRUE);
+        return {false,0,static_cast<DWORD>(wait==WAIT_TIMEOUT?ERROR_TIMEOUT:ERROR_OPERATION_ABORTED)};
+    }
+    template<class T> IoResult get(HANDLE h,const GUID& set,ULONG id,T& value){
+        auto p=prop(set,id);return call(h,&p,sizeof(p),&value,sizeof(value));
+    }
+    template<class T> IoResult set(HANDLE h,const GUID& set,ULONG id,T& value){
+        auto p=prop(set,id);p.Flags=KSPROPERTY_TYPE_SET;return call(h,&p,sizeof(p),&value,sizeof(value));
+    }
+};
+struct ActivePin {
+    // Close pin before the notification handle. A driver must never retain a
+    // registered user event whose handle has already been closed.
+    KsHandle notification{CreateEventW(nullptr,FALSE,FALSE,nullptr)},filter,pin;
+    ActiveIo io;
+    KSSTATE state=KSSTATE_STOP;
+    bool registered=false;
+    bool state_confirmed=false;
+    DWORD cleanup_error=0;
+    IoResult transition(KSSTATE next){
+        auto value=next;auto r=io.set(pin.h,KSPROPSETID_Connection,KSPROPERTY_CONNECTION_STATE,value);
+        if(r.ok)state=next;return r;
+    }
+    IoResult register_event(bool enable){
+        KSRTAUDIO_NOTIFICATION_EVENT_PROPERTY p{};
+        p.Property=prop(KSPROPSETID_RtAudio,enable?KSPROPERTY_RTAUDIO_REGISTER_NOTIFICATION_EVENT:KSPROPERTY_RTAUDIO_UNREGISTER_NOTIFICATION_EVENT);
+        p.NotificationEvent=notification.h;
+        auto r=io.call(pin.h,&p,sizeof(p),nullptr,0);
+        if(r.ok)registered=enable;return r;
+    }
+    void cleanup(){
+        if(!pin.valid())return;
+        if(state_confirmed)while(state>KSSTATE_STOP){
+            auto r=transition(static_cast<KSSTATE>(int(state)-1));
+            if(!r.ok){cleanup_error=r.error?r.error:ERROR_INVALID_STATE;break;}
+        }
+        if(registered&&state==KSSTATE_STOP){
+            auto r=register_event(false);if(!r.ok&&!cleanup_error)cleanup_error=r.error?r.error:ERROR_INVALID_STATE;
+        }
+        // Close regardless of state/registration result, which also releases the mapped ring.
+        CloseHandle(pin.h);pin.h=INVALID_HANDLE_VALUE;registered=false;
+    }
+    ~ActivePin(){cleanup();}
+};
+struct RtPriority {
+    HANDLE h{};bool high=false;
+    RtPriority(){DWORD task=0;h=AvSetMmThreadCharacteristicsW(L"Pro Audio",&task);if(h)high=AvSetMmThreadPriority(h,AVRT_PRIORITY_HIGH)!=FALSE;}
+    ~RtPriority(){if(h)AvRevertMmThreadCharacteristics(h);}
+};
+bool safe_silence_mapping(void* address,size_t bytes){
+    if(!address||!bytes)return false;
+    auto start=reinterpret_cast<uintptr_t>(address);
+    if(bytes>std::numeric_limits<uintptr_t>::max()-start)return false;
+    auto end=start+bytes;
+    for(auto cursor=start;cursor<end;){
+        MEMORY_BASIC_INFORMATION info{};
+        if(VirtualQuery(reinterpret_cast<void*>(cursor),&info,sizeof(info))!=sizeof(info)||
+            info.State!=MEM_COMMIT||(info.Protect&PAGE_GUARD))return false;
+        auto protection=info.Protect&0xffu;
+        if(protection!=PAGE_READWRITE&&protection!=PAGE_WRITECOPY)return false;
+        auto base=reinterpret_cast<uintptr_t>(info.BaseAddress);
+        if(info.RegionSize>std::numeric_limits<uintptr_t>::max()-base||base+info.RegionSize<=cursor)return false;
+        cursor=std::min(end,base+info.RegionSize);
+    }
+    return true;
+}
+struct PacketMonitor {
+    bool seen=false;uint32_t last=0;uint64_t progressed=0,skipped=0,repeated=0,invalid=0,samples=0;
+    RtClock::time_point first{},previous{};
+    void add(uint32_t value,RtClock::time_point now,unsigned frames){
+        ++samples;
+        if(!seen){seen=true;last=value;first=previous=now;return;}
+        auto delta=packet_delta(value,last);
+        auto elapsed=std::chrono::duration<double>(now-previous).count();
+        if(!sane_packet_delta(delta,frames,elapsed,48000)){++invalid;last=value;previous=now;return;}
+        if(delta==0)++repeated;
+        else{progressed+=delta;skipped+=delta-1;}
+        last=value;previous=now;
+    }
+    double ratio(unsigned frames)const{return packet_progress(progressed,frames,48000,std::chrono::duration<double>(previous-first).count());}
+    std::string json(unsigned frames)const{
+        return "{\"samples\":"+std::to_string(samples)+",\"progressed_packets\":"+std::to_string(progressed)+
+            ",\"coalesced_or_skipped_packets\":"+std::to_string(skipped)+",\"repeated\":"+std::to_string(repeated)+
+            ",\"invalid_deltas\":"+std::to_string(invalid)+",\"frame_progress_ratio\":"+number(ratio(frames))+"}";
+    }
+};
+bool unsupported_property(DWORD err){
+    return err==ERROR_NOT_SUPPORTED||err==ERROR_INVALID_FUNCTION||err==ERROR_NOT_FOUND||err==ERROR_SET_NOT_FOUND;
+}
+ActiveResult active_trial(const Filter& filter,const CandidatePin& p,unsigned requested,int seconds){
+    ActiveResult result;std::ostringstream o;
+    o<<"{\"direction\":"<<q(p.capture?"capture":"render")<<",\"filter_index\":"<<p.filter+1<<",\"pin_id\":"<<p.pin
+     <<",\"requested_frames\":"<<requested<<",\"requested_buffer_ms\":"<<number(ms(requested,48000));
+    ActivePin s;
+    auto finish=[&](const std::string& phase,DWORD error){
+        s.cleanup();o<<",\"phase\":"<<q(phase)<<",\"error_code\":"<<error<<",\"cleanup_error\":"<<s.cleanup_error
+         <<",\"stream_started\":"<<(result.started?"true":"false")<<",\"functional_candidate\":"<<(result.functional?"true":"false")
+         <<",\"strict_candidate\":"<<(result.strict?"true":"false")<<"}";result.json=o.str();return result;
+    };
+    try{
+        if(!s.notification.valid()||!s.io.completion.valid())return finish("create_event",GetLastError());
+        s.filter.h=CreateFileW(filter.path.c_str(),GENERIC_READ|GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_EXISTING,FILE_FLAG_OVERLAPPED,nullptr);
+        if(!s.filter.valid())return finish("filter_open",GetLastError());
+        unsigned bits=p.capture?32u:16u;
+        auto request=pin_request(p,bits);auto& w=request.wave.Format;
+        auto error=make_pin(s.filter.h,request,p.capture,s.pin);
+        if(error||!s.pin.valid())return finish("pin_create",error);
+        KSSTATE initial{};
+        auto r=s.io.get(s.pin.h,KSPROPSETID_Connection,KSPROPERTY_CONNECTION_STATE,initial);
+        if(!r.ok||r.bytes<sizeof(initial)||initial!=KSSTATE_STOP)return finish("confirm_stop",r.error?r.error:ERROR_INVALID_STATE);
+        s.state_confirmed=true;
+        BOOL supports=FALSE;r=s.io.get(s.pin.h,KSPROPSETID_RtAudio,KSPROPERTY_RTAUDIO_QUERY_NOTIFICATION_SUPPORT,supports);
+        if(!r.ok||r.bytes<sizeof(supports)||!supports)return finish("notification_support",r.error?r.error:ERROR_NOT_SUPPORTED);
+        KSRTAUDIO_BUFFER_PROPERTY_WITH_NOTIFICATION bp{};
+        bp.Property=prop(KSPROPSETID_RtAudio,KSPROPERTY_RTAUDIO_BUFFER_WITH_NOTIFICATION);
+        bp.RequestedBufferSize=requested*w.nBlockAlign;bp.NotificationCount=2;
+        KSRTAUDIO_BUFFER ring{};r=s.io.call(s.pin.h,&bp,sizeof(bp),&ring,sizeof(ring));
+        if(!r.ok||r.bytes<sizeof(ring)||!ring.BufferAddress||
+           !valid_notification_ring(ring.ActualBufferSize,w.nBlockAlign,bp.RequestedBufferSize,w.nAvgBytesPerSec))
+            return finish("notification_buffer",r.error?r.error:ERROR_INVALID_DATA);
+        unsigned frames=ring.ActualBufferSize/(2*w.nBlockAlign);
+        o<<",\"actual_buffer_bytes\":"<<ring.ActualBufferSize<<",\"actual_buffer_ms\":"<<number(ms(frames*2,48000))
+         <<",\"nominal_notification_ms\":"<<number(ms(frames,48000))<<",\"frames_per_notification\":"<<frames
+         <<",\"memory_barrier_required\":"<<(ring.CallMemoryBarrier?"true":"false");
+        KSRTAUDIO_HWLATENCY latency{};auto lr=s.io.get(s.pin.h,KSPROPSETID_RtAudio,KSPROPERTY_RTAUDIO_HWLATENCY,latency);
+        if(lr.ok&&lr.bytes>=sizeof(latency))o<<",\"fifo_duration_ms\":"<<number(double(latency.FifoSize)*1000.0/w.nAvgBytesPerSec)
+            <<",\"codec_delay_ms\":"<<number(latency.CodecDelay/10000.0);
+        if(!p.capture){
+            if(!safe_silence_mapping(ring.BufferAddress,ring.ActualBufferSize))return finish("validate_render_mapping",ERROR_INVALID_ADDRESS);
+            // The entire cyclic buffer is zeroed before DMA starts. Do not
+            // write into a live DMA region or read any captured audio.
+            std::memset(ring.BufferAddress,0,ring.ActualBufferSize);MemoryBarrier();
+        }
+        r=s.register_event(true);if(!r.ok)return finish("register_dma_event",r.error);
+        for(KSSTATE next:{KSSTATE_ACQUIRE,KSSTATE_PAUSE}){
+            r=s.transition(next);if(!r.ok)return finish(next==KSSTATE_ACQUIRE?"acquire":"pause",r.error);
+        }
+        bool packet_write=false;
+        auto write=[&](ULONG packet){
+            KSRTAUDIO_SETWRITEPACKET_INFO data{};data.PacketNumber=packet;
+            // All packets in the ring already contain silence.
+            MemoryBarrier();
+            return s.io.set(s.pin.h,KSPROPSETID_RtAudio,KSPROPERTY_RTAUDIO_SETWRITEPACKET,data);
+        };
+        if(!p.capture){
+            auto p0=write(0);
+            o<<",\"initial_setwritepacket_error\":"<<p0.error;
+            if(p0.ok){
+                packet_write=true;auto p1=write(1);
+                if(!p1.ok)return finish("prime_second_packet",p1.error);
+            }else if(!unsupported_property(p0.error))return finish("prime_first_packet",p0.error);
+        }
+        o<<",\"packetized_silent_render\":"<<(packet_write?"true":"false");
+        std::vector<double> gaps,packet_age;
+        gaps.reserve(size_t(seconds)*4000);packet_age.reserve(size_t(seconds)*4000);
+        RtPriority priority;
+        LARGE_INTEGER qpf{};QueryPerformanceFrequency(&qpf);
+        ResetEvent(s.notification.h);
+        r=s.transition(KSSTATE_RUN);if(!r.ok)return finish("run",r.error);
+        result.started=true;result.start=RtClock::now();
+        auto previous=result.start,next_position=result.start,last_event=result.start;
+        uint64_t events=0,wait_timeouts=0,read_errors=0,write_errors=0,count_errors=0,position_errors=0,read_backlog=0,timestamp_errors=0;
+        uint64_t presentation_samples=0,presentation_regressions=0;
+        UINT64 presentation_first=0,presentation_last=0,qpc_first=0,qpc_last=0;
+        DWORD last_read_error=0,last_write_error=0,last_count_error=0,last_position_error=0;
+        unsigned cursor_samples=0;UINT64 cursor_first=0,cursor_last=0;bool cursor_changed=false;
+        bool count_supported=true,read_supported=p.capture,presentation_supported=!p.capture;
+        bool stalled=false;
+        PacketMonitor counts,reads;
+        ULONG last_committed=1;
+        while(RtClock::now()-result.start<std::chrono::seconds(seconds)){
+            auto wait=WaitForSingleObject(s.notification.h,50);auto now=RtClock::now();
+            if(wait==WAIT_TIMEOUT){
+                ++wait_timeouts;if(now-last_event>=std::chrono::milliseconds(250)){stalled=true;break;}
+                continue;
+            }
+            if(wait!=WAIT_OBJECT_0)return finish("wait_dma_event",GetLastError());
+            last_event=now;
+            if(events&&gaps.size()<gaps.capacity())gaps.push_back(std::chrono::duration<double,std::milli>(now-previous).count());
+            previous=now;++events;
+            ULONG count=0;bool got_count=false;
+            if(count_supported){
+                auto c=s.io.get(s.pin.h,KSPROPSETID_RtAudio,KSPROPERTY_RTAUDIO_PACKETCOUNT,count);
+                if(c.ok&&c.bytes>=sizeof(count)){counts.add(count,RtClock::now(),frames);got_count=true;}
+                else{
+                    last_count_error=c.error;
+                    if(!counts.seen&&unsupported_property(c.error))count_supported=false;else ++count_errors;
+                }
+            }
+            if(p.capture&&read_supported){
+                for(unsigned i=0;i<4;i++){
+                    KSRTAUDIO_GETREADPACKET_INFO info{};
+                    auto rd=s.io.get(s.pin.h,KSPROPSETID_RtAudio,KSPROPERTY_RTAUDIO_GETREADPACKET,info);
+                    if(!rd.ok||rd.bytes<sizeof(info)){
+                        last_read_error=rd.error;
+                        if(!reads.seen&&unsupported_property(rd.error))read_supported=false;else ++read_errors;
+                        break;
+                    }
+                    reads.add(info.PacketNumber,RtClock::now(),frames);
+                    LARGE_INTEGER at{};QueryPerformanceCounter(&at);
+                    if(qpf.QuadPart>0&&info.PerformanceCounterValue&&info.PerformanceCounterValue<=static_cast<UINT64>(at.QuadPart)){
+                        if(packet_age.size()<packet_age.capacity())packet_age.push_back(double(static_cast<UINT64>(at.QuadPart)-info.PerformanceCounterValue)*1000.0/qpf.QuadPart);
+                    }else ++timestamp_errors;
+                    // This is a privacy-preserving packet service test: never
+                    // read/copy the captured PCM payload and never save a sample.
+                    if(!info.MoreData)break;
+                    if(i==3)++read_backlog;
+                }
+            }else if(packet_write){
+                if(!got_count){++write_errors;break;}
+                ULONG next=count+1;
+                if(next!=last_committed){
+                    auto wr=write(next);if(!wr.ok){last_write_error=wr.error;++write_errors;break;}
+                    last_committed=next;
+                }
+            }
+            if(now>=next_position){
+                next_position=now+std::chrono::milliseconds(25);
+                KSAUDIO_POSITION pos{};auto cr=s.io.get(s.pin.h,KSPROPSETID_Audio,KSPROPERTY_AUDIO_POSITION,pos);
+                if(cr.ok&&cr.bytes>=sizeof(pos)){
+                    if(!cursor_samples)cursor_first=pos.PlayOffset;
+                    else if(pos.PlayOffset!=cursor_last)cursor_changed=true;
+                    cursor_last=pos.PlayOffset;++cursor_samples;
+                }else{last_position_error=cr.error;++position_errors;}
+                if(presentation_supported){
+                    KSAUDIO_PRESENTATION_POSITION pos2{};
+                    auto pr=s.io.get(s.pin.h,KSPROPSETID_RtAudio,KSPROPERTY_RTAUDIO_PRESENTATION_POSITION,pos2);
+                    if(pr.ok&&pr.bytes>=sizeof(pos2)&&pos2.u64QPCPosition){
+                        if(!presentation_samples){presentation_first=pos2.u64PositionInBlocks;qpc_first=pos2.u64QPCPosition;}
+                        else if(pos2.u64PositionInBlocks<presentation_last||pos2.u64QPCPosition<qpc_last)++presentation_regressions;
+                        presentation_last=pos2.u64PositionInBlocks;qpc_last=pos2.u64QPCPosition;++presentation_samples;
+                    }else if(!presentation_samples&&unsupported_property(pr.error))presentation_supported=false;
+                }
+            }
+        }
+        result.end=RtClock::now();
+        double elapsed=std::chrono::duration<double>(result.end-result.start).count();
+        double presentation_ratio=presentation_samples>1&&qpc_last>qpc_first&&presentation_last>=presentation_first&&qpf.QuadPart>0?
+            double(presentation_last-presentation_first)/(double(qpc_last-qpc_first)/qpf.QuadPart*48000.0):
+            std::numeric_limits<double>::quiet_NaN();
+        bool count_pass=counts.samples>2&&!counts.invalid&&realtime_packet_progress(counts.ratio(frames));
+        bool read_pass=reads.samples>2&&!reads.invalid&&realtime_packet_progress(reads.ratio(frames));
+        bool presentation_pass=presentation_samples>2&&!presentation_regressions&&realtime_packet_progress(presentation_ratio);
+        // Do not promote notification frequency or a wrapping cursor alone
+        // into proof of frame progression. A packet counter or absolute
+        // presentation position must independently track real time.
+        bool progression=p.capture?(read_pass||count_pass):(count_pass||presentation_pass);
+        bool read_consistent=!reads.seen||(read_pass&&!reads.skipped&&!reads.repeated&&!timestamp_errors);
+        bool render_consistent=!(packet_write&&(!count_pass||counts.skipped));
+        result.functional=elapsed>=seconds*.95&&events>2&&!stalled&&!wait_timeouts&&!read_errors&&!write_errors&&!count_errors&&
+            !read_backlog&&progression&&read_consistent&&render_consistent;
+        result.strict=result.functional&&priority.high&&!counts.skipped&&!reads.skipped&&
+            realtime_packet_progress(double(events)*frames/(double(48000)*elapsed));
+        s.cleanup();
+        if(s.cleanup_error)result.strict=result.functional=false;
+        o<<",\"elapsed_seconds\":"<<number(elapsed)<<",\"mmcss_high\":"<<(priority.high?"true":"false")
+         <<",\"dma_notifications\":"<<events<<",\"wait_timeouts\":"<<wait_timeouts<<",\"stalled\":"<<(stalled?"true":"false")
+         <<",\"notification_gap_p50_ms\":"<<number(percentile(gaps,.5))<<",\"notification_gap_p95_ms\":"<<number(percentile(gaps,.95))
+         <<",\"notification_gap_max_ms\":"<<number(percentile(gaps,1))
+         <<",\"packet_count\":"<<counts.json(frames)<<",\"capture_read_packets\":"<<reads.json(frames)
+         <<",\"capture_packet_timestamp_age_p50_ms\":"<<number(percentile(packet_age,.5))
+         <<",\"capture_packet_timestamp_age_p95_ms\":"<<number(percentile(packet_age,.95))
+         <<",\"read_packet_errors\":"<<read_errors<<",\"last_read_error\":"<<last_read_error<<",\"timestamp_errors\":"<<timestamp_errors<<",\"read_backlog\":"<<read_backlog
+         <<",\"write_packet_errors\":"<<write_errors<<",\"last_write_error\":"<<last_write_error
+         <<",\"packet_count_errors\":"<<count_errors<<",\"last_count_error\":"<<last_count_error
+         <<",\"position_query_errors\":"<<position_errors<<",\"last_position_error\":"<<last_position_error
+         <<",\"cursor_samples\":"<<cursor_samples<<",\"cursor_changed\":"<<(cursor_changed?"true":"false")
+         <<",\"first_cursor_bytes\":"<<cursor_first<<",\"last_cursor_bytes\":"<<cursor_last
+         <<",\"presentation_samples\":"<<presentation_samples<<",\"presentation_progress_ratio\":"<<number(presentation_ratio)
+         <<",\"presentation_regressions\":"<<presentation_regressions;
+        return finish("complete",0);
+    }catch(const std::exception& e){
+        result.functional=result.strict=false;result.end=RtClock::now();o<<",\"exception\":"<<q(e.what());return finish("exception",ERROR_GEN_FAILURE);
+    }
+}
