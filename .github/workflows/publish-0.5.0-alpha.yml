@@ -28,7 +28,7 @@ jobs:
         run: |
           set -euo pipefail
           gh api "repos/$REPO/actions/runs/$RUN_ID" | jq -e --arg sha "$SOURCE_SHA" '.status == "completed" and .conclusion == "success" and .head_sha == $sha and .event == "push"'
-          gh api "repos/$REPO/actions/artifacts/$ARTIFACT_ID" | jq -e --arg digest "sha256:$ARTIFACT_SHA" --argjson run "$RUN_ID" '.name == "PowerMix-v0.5.0-alpha-installer-x64" and .expired == false and .digest == $digest and .workflow_run.id == $run'
+          gh api "repos/$REPO/actions/runs/$RUN_ID/artifacts" | jq -e --arg digest "sha256:$ARTIFACT_SHA" --argjson artifact "$ARTIFACT_ID" '.artifacts | any(.id == $artifact and .name == "PowerMix-v0.5.0-alpha-installer-x64" and .expired == false and .digest == $digest)'
           if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
             echo "Release already exists; refusing overwrite."
             exit 1
