@@ -41,13 +41,13 @@ void pm_local_capture(Stream& s,BridgeQueue& queue,uint64_t& frames,uint64_t& di
         if(s.exclusive)break;
     }
 }
-void pm_local_render(Stream& s,BridgeQueue& queue,uint64_t& rendered,float gain,bool muted,MixProcessor* processor=nullptr){
+void pm_local_render(Stream& s,BridgeQueue& queue,uint64_t& rendered,float gain,bool muted,MixProcessor* processor=nullptr,StereoGain* game_processor=nullptr){
     const UINT32 n=s.frames;BYTE* data=nullptr;auto* w=s.fmt();
     // Prefer newest frames; never allow game or microphone backlog to grow.
     while(queue.count>size_t(n)*2)queue.pop(),++queue.dropped;
     check(s.render->GetBuffer(n,&data),"Virtual route render buffer");
     for(UINT32 i=0;i<n;i++){
-        auto f=queue.pop();if(processor){processor->set_muted(muted);f[0]=f[1]=processor->microphone(f[0]);}auto* p=data+size_t(i)*w->nBlockAlign;
+        auto f=queue.pop();if(processor){processor->set_muted(muted);f[0]=f[1]=processor->microphone(f[0]);}if(game_processor){auto g=game_processor->process({f[0],f[1]});f[0]=g.left;f[1]=g.right;}auto* p=data+size_t(i)*w->nBlockAlign;
         encode(p,w,muted?0.f:f[0]*gain);encode(p+w->wBitsPerSample/8,w,muted?0.f:f[1]*gain);
     }
     check(s.render->ReleaseBuffer(n,0),"Virtual route render release");rendered+=n;
@@ -75,15 +75,17 @@ std::string virtual_audio_test(const Endpoint& mic,const Endpoint& headphones,co
     HANDLE handles[]={hp->event.h,mic_out->event.h,game_in->event.h,m->event.h,check_mic->event.h};
     uint64_t game_frames=0,mic_frames=0,hp_frames=0,feed_frames=0,game_discont=0,mic_discont=0,monitor_frames=0,monitor_signal=0;
     auto end=Clock::now()+std::chrono::seconds(seconds);bool muted=false;unsigned mic_gain=100;MixProcessor mic_processor;
+    StereoGain game_processor; game_processor.set_gain(float(gain)/100.f);
     std::cout<<"Routing game to physical headphones and physical mic to "<<virtual_mic.name<<". Q stops, M mutes mic, -/+ adjusts mic gain. No LAN.\n"<<std::flush;
     while((controls || Clock::now()<end) && (!controls || !controls->stop.load())){
+    if(controls) game_processor.set_gain(float(controls->game_gain.load())/100.f);
         if(controls){muted=controls->muted.load();mic_processor.set_mic_gain(float(controls->mic_gain.load())/100.f);}else if(_kbhit()){auto k=_getch();if(k=='-'||k=='+'||k=='='){if(k=='-')mic_gain=mic_gain>=10?mic_gain-10:0;else mic_gain=mic_gain<=190?mic_gain+10:200;mic_processor.set_mic_gain(float(mic_gain)/100.f);std::cout<<"Mic gain "<<mic_gain<<"%\n"<<std::flush;}if(k=='q'||k=='Q')break;if(k=='m'||k=='M'){muted=!muted;mic_queue.read=mic_queue.count=0;std::cout<<(muted?"Mic muted\n":"Mic live\n");}}
         auto wait=WaitForMultipleObjects(5,handles,FALSE,100);
         if(wait==WAIT_FAILED)throw std::runtime_error("Virtual route event wait failed");
         if(wait==WAIT_TIMEOUT)continue;
         switch(wait-WAIT_OBJECT_0){
-            case 0:pm_local_render(*hp,game_queue,hp_frames,float(gain)/100,false);break;
             case 1:pm_local_render(*mic_out,mic_queue,feed_frames,1.f,muted,&mic_processor);break;
+            case 0:pm_local_render(*hp,game_queue,hp_frames,1.f,false,nullptr,&game_processor);break;
             case 2:pm_local_capture(*game_in,game_queue,game_frames,game_discont,false);break;
             case 3:pm_local_capture(*m,mic_queue,mic_frames,mic_discont,true);if(muted)mic_queue.read=mic_queue.count=0;break;
             case 4:
