@@ -26,15 +26,24 @@ try {
     Exec { & $msbuild 'TabletAudioSample/TabletAudioSample.vcxproj' /p:Configuration=Release /p:Platform=x64 /p:SignMode=Off /p:WindowsTargetPlatformVersion=10.0.26100.0 /p:EnableInf2Cat=false /m }
 } finally { Pop-Location }
 $sys = Get-ChildItem "$SourceDir/audio/sysvad/TabletAudioSample" -Recurse -Filter PowerMixAudio.sys | Select-Object -First 1
-$inf = Get-ChildItem "$SourceDir/audio/sysvad/TabletAudioSample" -Recurse -Filter PowerMixAudio.inf | Select-Object -First 1
-if (!$sys -or !$inf) { throw "Driver binary or stamped INF missing" }
+if (!$sys) { throw "Driver binary missing" }
 $dest = Join-Path $root $OutDir
 New-Item -ItemType Directory -Path $dest -Force | Out-Null
-Copy-Item $sys.FullName,$inf.FullName -Destination $dest
+Copy-Item $sys.FullName -Destination $dest
 Copy-Item "$SourceDir/LICENSE" "$dest/Microsoft-SysVAD-LICENSE.txt"
 Copy-Item "$PSScriptRoot/README.md" "$dest/README.md"
-# Generate a catalog if the WDK executable is installed. The package remains unsigned.
-$kit = "${env:ProgramFiles(x86)}/Windows Kits/10/bin/10.0.26100.0/x86/Inf2Cat.exe"
-if (!(Test-Path $kit)) { throw "WDK Inf2Cat missing" }
-Exec { & $kit "/driver:$dest" /os:10_VB_X64,10_NI_X64,10_GE_X64 /uselocaltime }
+Copy-Item "$PSScriptRoot/PowerMixAudio.inx" "$dest/PowerMixAudio.inf"
+"Kernel compiled. INF/catalog validation pending. Unsigned; DO NOT INSTALL." | Set-Content "$dest/BUILD-STATUS.txt"
+$bin = "${env:ProgramFiles(x86)}/Windows Kits/10/bin/10.0.26100.0"
+$stamp = Join-Path $bin 'x86/stampinf.exe'
+Exec { & $stamp -d '12/25/2026' -a amd64 -v '0.3.0.0' -k '1.15' -x -f "$dest/PowerMixAudio.inf" }
+# Avoid MSBuild's runner-specific InfVerif.dll load issue by invoking the
+# WDK's own validation executable. No bypass of INF validation on success.
+$verif = Get-ChildItem $bin -Recurse -Filter InfVerif.exe | Where-Object { $_.Directory.Name -in @('x86','x64') } | Sort-Object { if ($_.Directory.Name -eq 'x64') {0} else {1} } | Select-Object -First 1
+if (!$verif) { throw "WDK InfVerif executable not installed (compiled .sys is development-only)" }
+Exec { & $verif.FullName /w "$dest/PowerMixAudio.inf" }
+$cat = Get-ChildItem $bin -Recurse -Filter Inf2Cat.exe | Where-Object { $_.Directory.Name -in @('x86','x64') } | Select-Object -First 1
+if (!$cat) { throw "WDK Inf2Cat missing" }
+Exec { & $cat.FullName "/driver:$dest" /os:10_NI_X64,10_GE_X64 /uselocaltime }
+"Kernel compiled. INF verified, catalog generated. Unsigned; DO NOT INSTALL." | Set-Content "$dest/BUILD-STATUS.txt"
 Get-FileHash "$dest/PowerMixAudio.sys","$dest/PowerMixAudio.inf","$dest/PowerMixAudio.cat" -Algorithm SHA256 | Format-List | Out-File "$dest/SHA256.txt"

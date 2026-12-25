@@ -41,7 +41,8 @@ jobs:
         shell: pwsh
         run: ./driver/build.ps1
       - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('driver-dist/PowerMixAudio.sys') != ''
         with:
-          name: PowerMix-v0.3.0-driver-unsigned-x64
+          name: PowerMix-v0.3.0-driver-development-x64
           path: driver-dist/
           if-no-files-found: error

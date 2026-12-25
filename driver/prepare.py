@@ -56,7 +56,8 @@ def pairs(s):
     return s
 edit('TabletAudioSample/minipairs.h',pairs)
 def adapter(s):
-    s=once(s,'    DPF(D_TERSE, ("[DriverEntry]"));','    extern void PowerMixInitializeRoutes();\n    PowerMixInitializeRoutes();\n    DPF(D_TERSE, ("[DriverEntry]"));')
+    s=once(s,'extern "C" DRIVER_INITIALIZE DriverEntry;','extern "C" void PowerMixInitializeRoutes();\nextern "C" DRIVER_INITIALIZE DriverEntry;')
+    s=once(s,'    DPF(D_TERSE, ("[DriverEntry]"));','    PowerMixInitializeRoutes();\n    DPF(D_TERSE, ("[DriverEntry]"));')
     s=once(s,'    DPF(D_VERBOSE, ("DoNotCreateDataFiles: %u", g_DoNotCreateDataFiles));','    g_DoNotCreateDataFiles = 1; // PowerMix never records\n    g_DisableBthScoBypass = 1; // Do not claim real Bluetooth hardware\n    g_DisableUsbSideband = 1; // Do not claim real USB hardware\n    DPF(D_VERBOSE, ("DoNotCreateDataFiles: %u", g_DoNotCreateDataFiles));')
     return s
 edit('adapter.cpp',adapter)
@@ -155,7 +156,7 @@ edit('EndpointsCommon/minwavertstream.cpp',stream)
 for f in ('route_fifo.hpp','route_kernel.hpp'):
     shutil.copyfile(HERE/f,BASE/'EndpointsCommon'/f)
 # Keep compiled sideband helpers for sample compatibility; disable them at runtime. Build no APO.
-edit('TabletAudioSample/TabletAudioSample.vcxproj',lambda s:s.replace('<TargetName>TabletAudioSample</TargetName>','<TargetName>PowerMixAudio</TargetName>'))
+edit('TabletAudioSample/TabletAudioSample.vcxproj',lambda s:once(s.replace('<TargetName>TabletAudioSample</TargetName>','<TargetName>PowerMixAudio</TargetName>'),'    <Inf Exclude="@(Inx)" Include="*.inx" />','    <!-- INF stamped and checked independently by build.ps1. -->'))
 # Delete unused INF files in the isolated checkout, generate only our package.
 for inx in (BASE/'TabletAudioSample').glob('*.inx'): inx.unlink()
 shutil.copyfile(HERE/'PowerMixAudio.inx',BASE/'TabletAudioSample'/'PowerMixAudio.inx')

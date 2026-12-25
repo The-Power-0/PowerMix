@@ -32,4 +32,4 @@ struct PmRoute {
 };
 PmRoute pmGame{},pmMic{};
 }
-void PowerMixInitializeRoutes(){KeInitializeSpinLock(&pmGame.lock);KeInitializeSpinLock(&pmMic.lock);}
+extern "C" void PowerMixInitializeRoutes(){KeInitializeSpinLock(&pmGame.lock);KeInitializeSpinLock(&pmMic.lock);}
