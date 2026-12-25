@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param([Parameter(Mandatory)][string[]]$Paths, [string]$PublicCertificate)
 $ErrorActionPreference = 'Stop'
-if ($env:GITHUB_ACTIONS -ne 'true' -or $env:GITHUB_REPOSITORY -ne 'The-Power-0/PowerMix' -or $env:GITHUB_EVENT_NAME -ne 'workflow_dispatch' -or $env:GITHUB_REF -ne 'refs/heads/development/mixamp-release') { throw 'Signing is restricted to the trusted manual PowerMix workflow.' }
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:GITHUB_REPOSITORY -ne 'The-Power-0/PowerMix' -or $env:GITHUB_EVENT_NAME -notin @('workflow_dispatch','push') -or $env:GITHUB_REF -ne 'refs/heads/development/mixamp-release') { throw 'Signing is restricted to the trusted PowerMix release workflow.' }
 if (-not $env:THE_POWER_WINDOWS_SIGNING_PFX_BASE64 -or -not $env:THE_POWER_WINDOWS_SIGNING_PFX_PASSWORD -or $env:THE_POWER_WINDOWS_SIGNING_CERT_SHA256 -notmatch '^[0-9a-fA-F]{64}$') { throw 'Missing Windows signing secrets; provision the publisher certificate first.' }
 $signTool = Get-ChildItem -Path (Join-Path ([Environment]::GetEnvironmentVariable('ProgramFiles(x86)')) 'Windows Kits\10\bin\*\x64\signtool.exe') -ErrorAction Stop | Sort-Object { [version]$_.Directory.Parent.Name } -Descending | Select-Object -First 1
 if (-not $signTool) { throw 'Windows SDK SignTool not found.' }

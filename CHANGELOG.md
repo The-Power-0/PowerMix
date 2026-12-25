@@ -1,3 +1,7 @@
+## 0.5.1 — Private-signing release candidate
+- Retire experimental first-party kernel driver; keep existing USB/IP installer / Virtual Cables path.
+- Require timestamped shared The-Power-0 private Authenticode signatures on PowerMix CLI, GUI and setup before publishing this prerelease. The companion and uninstaller remain unsigned by our certificate. No audio engine changes or new live validation.
+
 ## 0.5.0 — Native desktop setup alpha
 - Installer with pinned USB/IP download, SHA-256 and Authenticode fail-closed gate, healthy signed dependency detection and explicit repair, restart handling, bundled companion and dependency preparation GUI.
 - Production signatures for PowerMix itself and end-to-end Windows validation remain out of scope of this alpha.

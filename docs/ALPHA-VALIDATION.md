@@ -1,6 +1,6 @@
-# PowerMix 0.5.0 Windows validation (not yet performed)
+# PowerMix 0.5.1 Windows validation (not yet performed)
 
-Use a noncritical Windows 10/11 x64 test machine or VM first. The installer is an alpha application package, not itself production code-signed. It downloads a pinned USB/IP vendor package and requires valid Authenticode plus normal kernel code integrity; it does not change Windows security configuration. The first-party driver is retired. Private self-signed builds require independent certificate trust; the published alpha remains unsigned.
+Use a noncritical Windows 10/11 x64 test machine or VM first. The installer is an alpha application package; a privately signed build is not publicly trusted code signing. It downloads a pinned USB/IP vendor package and requires valid Authenticode plus normal kernel code integrity; it does not change Windows security configuration. The first-party driver is retired. Private self-signed builds require independent certificate trust; the published alpha remains unsigned.
 
 ## Install and device lifecycle
 1. Install PowerMix and leave the dependency checkbox selected. Confirm vendor setup runs only after successful verification. Reboot when requested. Repeat setup and verify it skips download for the healthy signed controller. Simulate a leftover executable / unhealthy device in an isolated VM and verify repair is not silent. Verify USB/IP driver in Device Manager, check driver provider/signature, and check Windows Security settings remain unchanged. Do not proceed if any unexpected security prompt or kernel signature problem occurs.
@@ -10,7 +10,7 @@ Use a noncritical Windows 10/11 x64 test machine or VM first. The installer is a
 5. Uninstall PowerMix; confirm app and companion removed. Leave shared USB/IP driver installed unless separately removing it on a dedicated machine. Reinstall and test recovery.
 
 ## Two-PC LAN
-1. On Lenovo and Acer use 0.5.0, explicit LAN voice, correct local/peer IPs; allow only Windows Private firewall access. LAN voice is plaintext/unauthenticated; never port-forward.
+1. On Lenovo and Acer use the same 0.5.1 build, explicit LAN voice, correct local/peer IPs; allow only Windows Private firewall access. LAN voice is plaintext/unauthenticated; never port-forward.
 2. Play in offline practice; verify game and chat levels independently, no game or chat into virtual mic, no accidental sidetone. Mute affects both LAN and virtual mic.
 3. Disconnect one peer and confirm continuing local game/mic; reconnect and confirm clean voice resumption. Verify both local reports, audio artifacts and frame timing.
 4. Run 30–60 minutes while playing on both PCs; compare frame-time distributions and sound glitches with baseline. Test sleep/resume and unplug/replug. Repeat after reboot. Quantify latency acoustically rather than adding buffer periods.
