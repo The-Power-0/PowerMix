@@ -35,5 +35,19 @@ int main() {
     safe.set_balance(nan); safe.set_mic_gain(nan);
     for (int i = 0; i < 4800; ++i) sample = safe.microphone(0.5f);
     check(near(sample, 0.0f), "nonfinite gain fails silent");
+    pm::StereoGain game;
+    frame = game.process({0.5f, -0.25f});
+    check(near(frame.left, 0.5f) && near(frame.right, -0.25f), "default stereo gain");
+    game.set_gain(2.0f);
+    frame = game.process({0.5f, -0.25f});
+    check(frame.left > 0.5f && frame.left < 1.0f, "stereo gain smoothing");
+    for (int i = 0; i < 4800; ++i) frame = game.process({0.75f, -0.25f});
+    check(near(frame.left, 1.0f) && near(frame.right, -0.5f), "stereo gain and clamp");
+    frame = game.process({nan, 0.25f});
+    check(near(frame.left, 0.0f) && std::isfinite(frame.right), "nonfinite stereo input");
+    game.set_gain(nan);
+    for (int i = 0; i < 4800; ++i) frame = game.process({0.5f, -0.5f});
+    check(near(frame.left, 0.0f) && near(frame.right, 0.0f), "nonfinite stereo gain fails silent");
+    
     return ok ? 0 : 1;
 }
