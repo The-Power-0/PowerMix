@@ -31,6 +31,18 @@ jobs:
           name: PowerMix-v0.3.0-windows-x64
           path: dist/
           if-no-files-found: error
+      - name: Package experimental local UI
+        shell: pwsh
+        run: |
+            New-Item -ItemType Directory -Path ui-dist | Out-Null
+            Copy-Item build/Release/PowerMixLocalUI.exe, LICENSE -Destination ui-dist
+            "Experimental local route only. No LAN mix or installer. Not a release; runtime unvalidated." | Set-Content ui-dist/EXPERIMENTAL.txt
+            Get-FileHash ui-dist/PowerMixLocalUI.exe -Algorithm SHA256 | Format-List | Out-File ui-dist/SHA256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PowerMix-local-ui-experimental
+          path: ui-dist/
+          if-no-files-found: error
 
   driver:
     runs-on: windows-2022
