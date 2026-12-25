@@ -46,3 +46,6 @@ jobs:
           name: PowerMix-v0.3.0-driver-development-x64
           path: driver-dist/
           if-no-files-found: error
+  virtual-cables-companion:
+    uses: ./.github/workflows/virtual-cables-experimental.yml
+    
