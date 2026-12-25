@@ -1,12 +1,11 @@
 #include "audio.hpp"
 #include "advanced.hpp"
 #include "bridge.hpp"
-#include <ks.h>
-#include <ksmedia.h>
 #include <cstring>
 #include <array>
 #include "core.hpp"
 #include <windows.h>
+#include <mmreg.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 #include <avrt.h>

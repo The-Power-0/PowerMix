@@ -1,6 +1,10 @@
 // Compiled in audio.cpp to share device and COM helpers.
 namespace pm {
 namespace {
+// WAVEFORMATEXTENSIBLE PCM and IEEE-float subtype GUIDs from mmreg/KS format specification.
+// Local constants avoid kernel-streaming header dependencies in the user-mode application.
+constexpr GUID pcm_subtype{0x00000001,0x0000,0x0010,{0x80,0x00,0x00,0xAA,0x00,0x38,0x9B,0x71}};
+constexpr GUID float_subtype{0x00000003,0x0000,0x0010,{0x80,0x00,0x00,0xAA,0x00,0x38,0x9B,0x71}};
 struct NativeFormat {
     WAVEFORMATEXTENSIBLE wave{};
     bool extended=true;
@@ -15,19 +19,19 @@ NativeFormat candidate(unsigned rate,unsigned channels,unsigned bits,unsigned va
     w.nBlockAlign=WORD(channels*(bits/8));w.nAvgBytesPerSec=rate*w.nBlockAlign;
     w.cbSize=extended?22:0;
     f.wave.Samples.wValidBitsPerSample=WORD(valid);
-    f.wave.dwChannelMask=channels==1?SPEAKER_FRONT_CENTER:(SPEAKER_FRONT_LEFT|SPEAKER_FRONT_RIGHT);
-    f.wave.SubFormat=floating?KSDATAFORMAT_SUBTYPE_IEEE_FLOAT:KSDATAFORMAT_SUBTYPE_PCM;
+    f.wave.dwChannelMask=channels==1?0x4u:0x3u;
+    f.wave.SubFormat=floating?float_subtype:pcm_subtype;
     return f;
 }
 bool floating_format(const WAVEFORMATEX* w) {
     return w->wFormatTag==WAVE_FORMAT_IEEE_FLOAT ||
         (w->wFormatTag==WAVE_FORMAT_EXTENSIBLE && w->cbSize>=22 &&
-         IsEqualGUID(reinterpret_cast<const WAVEFORMATEXTENSIBLE*>(w)->SubFormat,KSDATAFORMAT_SUBTYPE_IEEE_FLOAT));
+         IsEqualGUID(reinterpret_cast<const WAVEFORMATEXTENSIBLE*>(w)->SubFormat,float_subtype));
 }
 bool pcm_format(const WAVEFORMATEX* w) {
     return w->wFormatTag==WAVE_FORMAT_PCM ||
         (w->wFormatTag==WAVE_FORMAT_EXTENSIBLE && w->cbSize>=22 &&
-         IsEqualGUID(reinterpret_cast<const WAVEFORMATEXTENSIBLE*>(w)->SubFormat,KSDATAFORMAT_SUBTYPE_PCM));
+         IsEqualGUID(reinterpret_cast<const WAVEFORMATEXTENSIBLE*>(w)->SubFormat,pcm_subtype));
 }
 bool bridge_format(const WAVEFORMATEX* w) {
     return w->nChannels==2 && (w->nSamplesPerSec==48000 || w->nSamplesPerSec==44100) &&
@@ -357,7 +361,7 @@ std::string advanced_audio(const Endpoint& mic,const Endpoint& out,int seconds){
             auto a=mx?open_exclusive(mic,mp.choices[0].format,mp.choices[0].period):open_shared(mic,raw,AudioCategory_Communications);
             auto b=rx?open_exclusive(out,rp.choices[0].format,rp.choices[0].period):open_shared(out,raw,AudioCategory_Other);
             o<<",\"capture_stream\":"<<a->info()<<",\"render_stream\":"<<b->info();
-            o<<",\"run\":"<<run_streams(a.get(),b.get(),nullptr,seconds,0);
+            auto run=run_streams(a.get(),b.get(),nullptr,seconds,0);o<<",\"run\":"<<run;
         }catch(const std::exception& e){o<<",\"error\":"<<q(e.what());}
         o<<"}";
     }
@@ -405,7 +409,7 @@ std::string bridge_audio(const Endpoint& cable,const Endpoint& out,const Endpoin
       <<",\"microphone_active\":"<<(input?"true":"false");
     std::cout<<"Bridge active for "<<seconds<<" seconds. Set CS2 output to CABLE Input before this test.\n"
         <<"Keep listening volume low; no microphone is monitored. Ctrl+C stops the application.\n"<<std::flush;
-    try{o<<",\"run\":"<<run_streams(input.get(),dest.get(),source.get(),seconds,gain_percent);}
+    try{auto run=run_streams(input.get(),dest.get(),source.get(),seconds,gain_percent);o<<",\"run\":"<<run;}
     catch(const std::exception& e){o<<",\"error\":"<<q(e.what());}
     o<<",\"note\":\"Bounded game FIFO only; no network voice, no resampling, no acoustic latency measurement.\"
       <<"}";return o.str();
