@@ -49,5 +49,13 @@ int main() {
     for (int i = 0; i < 4800; ++i) frame = game.process({0.5f, -0.5f});
     check(near(frame.left, 0.0f) && near(frame.right, 0.0f), "nonfinite stereo gain fails silent");
     
+    pm::MixProcessor levels;
+    levels.set_levels(1,0,0.5f);
+    for(int i=0;i<4800;++i)frame=levels.mix({0.6f,-0.2f},0.9f);
+    check(near(frame.left,0.3f)&&near(frame.right,-0.1f),"game only, master and stereo separation");
+    levels.set_levels(0,1,1);
+    for(int i=0;i<4800;++i)frame=levels.mix({0.9f,-0.9f},0.25f);
+    check(near(frame.left,0.25f)&&near(frame.right,0.25f),"chat only");
+    levels.set_muted(true);check(levels.microphone(0.9f)==0,"microphone mute");
     return ok ? 0 : 1;
 }

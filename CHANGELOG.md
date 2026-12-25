@@ -1,3 +1,7 @@
+## 0.4.0 — Integrated MixAmp alpha
+- Preserve Skydive experimental branches; add combined game/LAN voice and microphone route, independent smoothed levels, desktop controls and audited release gates.
+- No Windows runtime qualification or automatic dependency installation yet.
+
 # Changelog
 
 ## 0.3.0 — Virtual audio driver foundation

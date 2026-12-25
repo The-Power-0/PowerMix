@@ -20,7 +20,7 @@ std::unique_ptr<Stream> open_pm_feed(const Endpoint& ep){
     check(c->GetDevicePeriod(&normal,&minimum),"Mic Feed GetDevicePeriod");
     return open_exclusive(ep,f,std::max<REFERENCE_TIME>(minimum,50000),true);
 }
-void pm_local_capture(Stream& s,BridgeQueue& queue,uint64_t& frames,uint64_t& discontinuities,bool microphone){
+void pm_local_capture(Stream& s,BridgeQueue& queue,uint64_t& frames,uint64_t& discontinuities,bool microphone, MixProcessor* processor=nullptr, VoiceState* voice=nullptr, HANDLE wake=nullptr, VoiceBlock* packet=nullptr, unsigned* offset=nullptr, uint64_t* epoch=nullptr){
     auto* w=s.fmt();
     for(unsigned j=0;j<64;j++){
         if(!s.exclusive){UINT32 next=0;check(s.capture->GetNextPacketSize(&next),"Virtual capture next packet");if(!next)break;}
@@ -34,6 +34,20 @@ void pm_local_capture(Stream& s,BridgeQueue& queue,uint64_t& frames,uint64_t& di
                 const BYTE* p=data+size_t(i)*w->nBlockAlign;f[0]=decode(p,w);f[1]=w->nChannels==2?decode(p+w->wBitsPerSample/8,w):f[0];
                 if(!std::isfinite(f[0]))f[0]=0;if(!std::isfinite(f[1]))f[1]=0;
                 if(microphone)f[0]=f[1]=.5f*(f[0]+f[1]);
+            }
+            if(processor) f[0]=f[1]=processor->microphone(f[0]);
+            if(voice && packet && offset && epoch){
+                bool live=voice->connected.load();
+                auto current=voice->epoch.load();
+                if(!live || *epoch!=current){*offset=0;packet->seq=0;*epoch=current;}
+                if(live){
+                    packet->pcm[(*offset)++]=int16_t(std::clamp(std::lround(f[0]*32767.f),-32768L,32767L));
+                    if(*offset==voice_frames){
+                        packet->epoch=*epoch;packet->local_time_us=voice_now_us();
+                        if(!voice->outgoing.push(*packet))++voice->capture_drop;else SetEvent(wake);
+                        ++packet->seq;*offset=0;
+                    }
+                }
             }
             queue.push(f);
         }
@@ -53,14 +67,18 @@ void pm_local_render(Stream& s,BridgeQueue& queue,uint64_t& rendered,float gain,
     check(s.render->ReleaseBuffer(n,0),"Virtual route render release");rendered+=n;
 }
 }
-std::string virtual_audio_test(const Endpoint& mic,const Endpoint& headphones,const Endpoint& game,const Endpoint& feed,const Endpoint& virtual_mic,int seconds,unsigned gain, LocalRouteControls* controls){
+std::string virtual_audio_test(const Endpoint& mic,const Endpoint& headphones,const Endpoint& game,const Endpoint& feed,const Endpoint& virtual_mic,int seconds,unsigned gain, LocalRouteControls* controls,VoiceState* voice,void* wake){
     const bool legacy=game.name.find("PowerMix Game")!=std::string::npos && feed.name.find("PowerMix Mic Feed")!=std::string::npos && virtual_mic.name.find("PowerMix Microphone")!=std::string::npos;
     const bool cables=game.name=="Speakers (Virtual Cable 01)" && feed.name=="Speakers (Virtual Cable 02)" && virtual_mic.name=="Microphone (Virtual Cable 02)";
     if(!mic.capture || headphones.capture || game.capture || feed.capture || !virtual_mic.capture || pm_endpoint(mic) || pm_endpoint(headphones) || !(legacy || cables) || game.id==feed.id || mic.id==virtual_mic.id || headphones.id==game.id || headphones.id==feed.id || seconds<10 || seconds>600 || gain>100)
     throw std::runtime_error("Select two physical devices and a supported, distinct virtual route");
     auto mc=survey(mic),hc=survey(headphones);
     auto m=open_exclusive(mic,best_low_format(mc,true,48000),std::max<REFERENCE_TIME>(mc.minimum,30000),false);
-    auto hp=open_exclusive(headphones,best_low_format(hc,false,48000),std::max<REFERENCE_TIME>(hc.minimum,50000),true);
+    auto hp_format=best_low_format(hc,false,48000);
+    auto hp_period=std::max<REFERENCE_TIME>(hc.minimum,50000);
+    std::unique_ptr<Stream> hp;
+    try{hp=open_exclusive(headphones,hp_format,hp_period,true);}
+    catch(const std::exception&){if(hp_period>=100000)throw;hp=open_exclusive(headphones,hp_format,100000,true);}
     auto game_in=open_pm_game_loopback(game);auto mic_out=open_pm_feed(feed);
     auto check_mic=open_shared(virtual_mic,false,AudioCategory_Communications);
     if(m->fmt()->nSamplesPerSec!=48000||m->fmt()->nChannels<1||m->fmt()->nChannels>2||
@@ -70,24 +88,55 @@ std::string virtual_audio_test(const Endpoint& mic,const Endpoint& headphones,co
         throw std::runtime_error("Virtual route requires 48 kHz physical devices and a mono or stereo virtual microphone");
     BridgeQueue game_queue(1920),mic_queue(1920);
     Mmcss priority;voice_high_priority(priority);
-    // Each route has independent buffers. No microphone monitoring, game-to-mic or network.
+    // Independent microphone and game routes; only remote mono voice enters headphones.
     hp->start();mic_out->start();game_in->start();m->start();check_mic->start();
     HANDLE handles[]={hp->event.h,mic_out->event.h,game_in->event.h,m->event.h,check_mic->event.h};
     uint64_t game_frames=0,mic_frames=0,hp_frames=0,feed_frames=0,game_discont=0,mic_discont=0,monitor_frames=0,monitor_signal=0;
     auto end=Clock::now()+std::chrono::seconds(seconds);bool muted=false;unsigned mic_gain=100;MixProcessor mic_processor;
     StereoGain game_processor; game_processor.set_gain(float(gain)/100.f);
-    std::cout<<"Routing game to physical headphones and physical mic to "<<virtual_mic.name<<". Q stops, M mutes mic, -/+ adjusts mic gain. No LAN.\n"<<std::flush;
-    while((controls || Clock::now()<end) && (!controls || !controls->stop.load())){
+    MixProcessor headphone_mix;
+    VoicePlayout playout(std::clamp((hp->frames+voice_frames-1)/voice_frames+1,2u,4u));
+    VoiceRateAdapter rate; VoiceBlock outgoing; unsigned offset=0; uint64_t capture_epoch=0,render_epoch=0;
+    auto last_hp=Clock::now(),last_mic=last_hp,last_feed=last_hp;
+    if(voice){voice->capture_ms=ms(m->frames,voice_rate);voice->render_ms=ms(hp->frames,voice_rate);voice->capture_ready=true;voice->render_ready=true;}
+    if(controls)controls->ready=true;
+    std::cout<<"Routing game to physical headphones and physical mic to "<<virtual_mic.name<<". Q stops, M mutes mic, -/+ adjusts mic gain (console local mode).\n"<<std::flush;
+    while((controls || Clock::now()<end) && (!controls || !controls->stop.load()) && (!voice || !voice->stop.load())){
+        if(controls)controls->connected=voice && voice->connected.load();
+        if(Clock::now()-last_hp>std::chrono::seconds(2)||Clock::now()-last_mic>std::chrono::seconds(2)||Clock::now()-last_feed>std::chrono::seconds(2))throw std::runtime_error("Exclusive audio event stalled; check device connection");
+        const bool was_muted=muted;
     if(controls) game_processor.set_gain(float(controls->game_gain.load())/100.f);
         if(controls){muted=controls->muted.load();mic_processor.set_mic_gain(float(controls->mic_gain.load())/100.f);}else if(_kbhit()){auto k=_getch();if(k=='-'||k=='+'||k=='='){if(k=='-')mic_gain=mic_gain>=10?mic_gain-10:0;else mic_gain=mic_gain<=190?mic_gain+10:200;mic_processor.set_mic_gain(float(mic_gain)/100.f);std::cout<<"Mic gain "<<mic_gain<<"%\n"<<std::flush;}if(k=='q'||k=='Q')break;if(k=='m'||k=='M'){muted=!muted;mic_queue.read=mic_queue.count=0;std::cout<<(muted?"Mic muted\n":"Mic live\n");}}
+        mic_processor.set_muted(muted);
+        if(muted && !was_muted){mic_queue.read=mic_queue.count=0;offset=0;}
+        if(voice)voice->muted=muted;
         auto wait=WaitForMultipleObjects(5,handles,FALSE,100);
         if(wait==WAIT_FAILED)throw std::runtime_error("Virtual route event wait failed");
         if(wait==WAIT_TIMEOUT)continue;
         switch(wait-WAIT_OBJECT_0){
-            case 1:pm_local_render(*mic_out,mic_queue,feed_frames,1.f,muted,&mic_processor);break;
-            case 0:pm_local_render(*hp,game_queue,hp_frames,1.f,false,nullptr,&game_processor);break;
+            case 1:pm_local_render(*mic_out,mic_queue,feed_frames,1.f,muted);last_feed=Clock::now();break;
+            case 0:{
+                last_hp=Clock::now();
+                if(!controls){pm_local_render(*hp,game_queue,hp_frames,1.f,false,nullptr,&game_processor);break;}
+                bool live=voice && voice->connected.load();
+                auto epoch=voice?voice->epoch.load():0;
+                if(!live || epoch!=render_epoch){playout.clear();playout.target=playout.initial_target;rate.reset();render_epoch=epoch;}
+                if(voice){VoiceBlock in;while(voice->incoming.pop(in)){if(live && in.epoch==epoch && !voice_stale(in,voice_now_us(),30000))playout.insert(in);}}
+                if(live){playout.begin_render();rate.update(playout.queued_frames(),playout.target);}
+                headphone_mix.set_levels(controls->game_gain.load()/100.f,controls->chat_gain.load()/100.f,controls->master_gain.load()/100.f);
+                while(game_queue.count>size_t(hp->frames)*2)game_queue.pop(),++game_queue.dropped;
+                BYTE* data=nullptr;auto* fmt=hp->fmt();check(hp->render->GetBuffer(hp->frames,&data),"Mix headphone buffer");
+                for(UINT32 i=0;i<hp->frames;++i){
+                    auto game=game_queue.pop();float chat=live?rate.sample(playout)/32768.f:0.f;
+                    auto f=headphone_mix.mix({game[0],game[1]},chat);
+                    auto* p=data+size_t(i)*fmt->nBlockAlign;encode(p,fmt,f.left);encode(p+fmt->wBitsPerSample/8,fmt,f.right);
+                }
+                check(hp->render->ReleaseBuffer(hp->frames,0),"Mix headphone release");hp_frames+=hp->frames;
+                if(voice){voice->render_frames=hp_frames;voice->queue_frames=playout.queued_frames();voice->concealed=playout.concealed;}
+                break;}
             case 2:pm_local_capture(*game_in,game_queue,game_frames,game_discont,false);break;
-            case 3:pm_local_capture(*m,mic_queue,mic_frames,mic_discont,true);if(muted)mic_queue.read=mic_queue.count=0;break;
+            case 3:pm_local_capture(*m,mic_queue,mic_frames,mic_discont,true,&mic_processor,voice,static_cast<HANDLE>(wake),&outgoing,&offset,&capture_epoch);
+                last_mic=Clock::now();if(muted)mic_queue.read=mic_queue.count=0;if(voice)voice->capture_frames=mic_frames;break;
             case 4:
                 for(unsigned i=0;i<64;i++){
                     UINT32 n=0;check(check_mic->capture->GetNextPacketSize(&n),"Virtual mic monitor");if(!n)break;
@@ -100,6 +149,7 @@ std::string virtual_audio_test(const Endpoint& mic,const Endpoint& headphones,co
                 }break;
         }
     }
+    if(controls){controls->ready=false;controls->connected=false;}
     check_mic->stop();m->stop();game_in->stop();mic_out->stop();hp->stop();
     std::ostringstream o;o<<"{\"game_frames\":"<<game_frames<<",\"physical_mic_frames\":"<<mic_frames
         <<",\"headphones_frames\":"<<hp_frames<<",\"mic_feed_frames\":"<<feed_frames<<",\"virtual_mic_monitor_frames\":"<<monitor_frames

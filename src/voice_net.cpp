@@ -4,6 +4,7 @@
 #include <bcrypt.h>
 #include <conio.h>
 #include "voice.hpp"
+#include "virtual_audio.hpp"
 #include "core.hpp"
 #include <chrono>
 #include <iostream>
@@ -194,4 +195,22 @@ std::string voice_session(const Endpoint& mic,const Endpoint& hp,const VoiceConf
       <<",\"error\":"<<(s.error.empty()?"null":q(s.error))<<",\"note\":\"Experimental LAN plaintext PCM; explicitly selected peer, nonce-based session matching, no authentication/encryption, no audio recorded. Jitter and queue telemetry are not mouth-to-ear latency.\"}";
     return o.str();
 }
+std::string mix_session(const Endpoint& mic,const Endpoint& hp,const Endpoint& game,const Endpoint& feed,const Endpoint& vmic,const VoiceConfig* cfg,LocalRouteControls& controls){
+    controls.ready=false;controls.connected=false;
+    struct Reset {LocalRouteControls& c;~Reset(){c.ready=false;c.connected=false;}} reset{controls};
+    if(!cfg)return virtual_audio_test(mic,hp,game,feed,vmic,600,100,&controls);
+    NetRuntime runtime;NetSocket socket;
+    auto local=voice_address(cfg->local),peer=voice_address(cfg->peer);
+    if(local.sin_addr.S_un.S_addr==peer.sin_addr.S_un.S_addr)throw std::runtime_error("Select the other PC's IPv4 address");
+    bind_voice(socket.s,local);checked(connect(socket.s,reinterpret_cast<const sockaddr*>(&peer),sizeof(peer)),"Voice UDP connect");
+    VoiceState state;state.muted=controls.muted.load();NetEvent wake;
+    std::jthread network([&]{network_worker(state,socket.s,wake.h,true);});
+    std::string result;
+    try{result=virtual_audio_test(mic,hp,game,feed,vmic,600,100,&controls,&state,wake.h);}
+    catch(...){state.stop=true;SetEvent(wake.h);network.join();throw;}
+    state.stop=true;SetEvent(wake.h);network.join();
+    if(!state.error.empty())throw std::runtime_error(state.error);
+    return result;
+}
+
 }

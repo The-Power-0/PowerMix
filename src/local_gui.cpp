@@ -1,28 +1,165 @@
-// Experimental local-route UI. LAN mixing and the installer are not implemented here.
+// Native PowerMix desktop. The UI never owns a physical audio stream.
 #include <windows.h>
+#include <commctrl.h>
+#include <objbase.h>
 #include "virtual_audio.hpp"
+#include <algorithm>
 #include <memory>
 #include <string>
 #include <thread>
 #include <vector>
 #include <exception>
 #include <utility>
-struct App { HWND combo[5]{}, status{}, gain{}, mute{}, start{}, stop{}, refresh{}; std::vector<pm::Endpoint> endpoints; pm::LocalRouteControls controls; std::thread worker; bool running=false, closing=false; };
-static App app;
-enum { ID_START=100, ID_STOP, ID_REFRESH, ID_MINUS, ID_PLUS, ID_MUTE };
-static constexpr UINT WM_ROUTE_DONE=WM_APP+1;
-static std::wstring widen(const std::string& s){ int n=MultiByteToWideChar(CP_UTF8,0,s.data(),static_cast<int>(s.size()),nullptr,0); std::wstring w(n,L'\0'); if(n>0) MultiByteToWideChar(CP_UTF8,0,s.data(),static_cast<int>(s.size()),w.data(),n); return w; }
-static HWND make(HWND p,LPCWSTR cls,LPCWSTR label,DWORD style,int x,int y,int w,int h,int id=0){ HWND c=CreateWindowExW(0,cls,label,WS_CHILD|WS_VISIBLE|style,x,y,w,h,p,reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),GetModuleHandleW(nullptr),nullptr); SendMessageW(c,WM_SETFONT,reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)),TRUE); return c; }
-#include <objbase.h>
-static void ui_state(){ EnableWindow(app.start,!app.running && !app.closing); EnableWindow(app.stop,app.running && !app.closing); EnableWindow(app.refresh,!app.running && !app.closing); for(HWND c:app.combo) EnableWindow(c,!app.running && !app.closing); auto s=L"Mic gain: "+std::to_wstring(app.controls.mic_gain.load())+L"%"; SetWindowTextW(app.gain,s.c_str()); SetWindowTextW(app.mute,app.controls.muted.load()?L"Unmute mic":L"Mute mic"); }
-static void refresh(HWND h){ try { app.endpoints=pm::endpoints(); for(int i=0;i<5;++i){ SendMessageW(app.combo[i],CB_RESETCONTENT,0,0); for(size_t j=0;j<app.endpoints.size();++j){ const auto& ep=app.endpoints[j]; if(ep.capture!=(i==0 || i==4)) continue; auto label=widen(ep.name)+L" ["+ep.id+L"]"; LRESULT n=SendMessageW(app.combo[i],CB_ADDSTRING,0,reinterpret_cast<LPARAM>(label.c_str())); if(n>=0) SendMessageW(app.combo[i],CB_SETITEMDATA,n,static_cast<LPARAM>(j)); } } SetWindowTextW(app.status,L"Select all five endpoints, then start. No LAN mixing."); } catch(const std::exception& e){ app.endpoints.clear(); for(HWND c:app.combo) SendMessageW(c,CB_RESETCONTENT,0,0); auto msg=widen(e.what()); MessageBoxW(h,msg.c_str(),L"Endpoint enumeration failed",MB_OK|MB_ICONERROR); } }
-static bool selected(pm::Endpoint (&out)[5]){ for(int i=0;i<5;++i){ LRESULT n=SendMessageW(app.combo[i],CB_GETCURSEL,0,0); if(n==CB_ERR) return false; LRESULT j=SendMessageW(app.combo[i],CB_GETITEMDATA,n,0); if(j<0 || static_cast<size_t>(j)>=app.endpoints.size()) return false; out[i]=app.endpoints[static_cast<size_t>(j)]; } return true; }
-static void start_route(HWND h){ if(app.running || app.closing) return; pm::Endpoint ep[5]; if(!selected(ep)){ MessageBoxW(h,L"Select all five endpoints first.",L"Local route",MB_OK|MB_ICONWARNING); return; } app.controls.stop.store(false); app.running=true; ui_state(); SetWindowTextW(app.status,L"Starting local route..."); try { app.worker=std::thread([h,a=ep[0],b=ep[1],c=ep[2],d=ep[3],e=ep[4]]{ std::string result; HRESULT hr=CoInitializeEx(nullptr,COINIT_MULTITHREADED); if(FAILED(hr)) result="COM initialization failed."; else { try { result=pm::virtual_audio_test(a,b,c,d,e,600,100,&app.controls); } catch(const std::exception& ex){ result=ex.what(); } catch(...){ result="Unknown route failure."; } CoUninitialize(); } auto p=new std::string(std::move(result)); if(!PostMessageW(h,WM_ROUTE_DONE,0,reinterpret_cast<LPARAM>(p))) delete p; }); } catch(const std::exception& ex){ app.running=false; ui_state(); auto msg=widen(ex.what()); MessageBoxW(h,msg.c_str(),L"Could not start worker",MB_OK|MB_ICONERROR); } }
-static void create_controls(HWND h){ make(h,L"STATIC",L"Experimental local route - no LAN mix or installer",0,20,14,600,22); const wchar_t* labels[5]={L"Physical microphone",L"Physical headphones",L"Virtual game output",L"Virtual mic feed",L"Virtual microphone"}; for(int i=0;i<5;++i){ int y=47+i*34; make(h,L"STATIC",labels[i],0,20,y+4,180,22); app.combo[i]=make(h,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_VSCROLL|WS_TABSTOP,205,y,410,220); } app.refresh=make(h,L"BUTTON",L"Refresh devices",WS_TABSTOP,20,230,130,28,ID_REFRESH); app.start=make(h,L"BUTTON",L"Start",WS_TABSTOP,170,230,100,28,ID_START); app.stop=make(h,L"BUTTON",L"Stop",WS_TABSTOP,280,230,100,28,ID_STOP); make(h,L"BUTTON",L"-",WS_TABSTOP,20,275,40,28,ID_MINUS); make(h,L"BUTTON",L"+",WS_TABSTOP,65,275,40,28,ID_PLUS); app.gain=make(h,L"STATIC",L"",0,115,281,130,22); app.mute=make(h,L"BUTTON",L"",WS_TABSTOP,260,275,120,28,ID_MUTE); app.status=make(h,L"STATIC",L"",0,20,320,600,40); ui_state(); refresh(h); }
-static HWND game_label{};
-static void create_game(HWND h) { make(h,L"BUTTON",L"-",WS_TABSTOP,400,275,40,28,106); make(h,L"BUTTON",L"+",WS_TABSTOP,445,275,40,28,107); game_label=make(h,L"STATIC",L"Game gain: 100%",0,490,281,130,22); }
-static bool game_command(int id) { if(id!=106 && id!=107) return false; if(app.closing) return true; unsigned g=app.controls.game_gain.load(); app.controls.game_gain.store(id==106 ? (g>10?g-10:0) : (g<190?g+10:200)); auto s=L"Game gain: "+std::to_wstring(app.controls.game_gain.load())+L"%"; SetWindowTextW(game_label,s.c_str()); return true; }
 
-static void command(HWND h,int id){ if(app.closing) return; switch(id){ case ID_START: start_route(h); break; case ID_STOP: if(app.running){ app.controls.stop.store(true); SetWindowTextW(app.status,L"Stopping..."); } break; case ID_REFRESH: if(!app.running) refresh(h); break; case ID_MINUS: { unsigned g=app.controls.mic_gain.load(); app.controls.mic_gain.store(g>10?g-10:0); break; } case ID_PLUS: { unsigned g=app.controls.mic_gain.load(); app.controls.mic_gain.store(g<190?g+10:200); break; } case ID_MUTE: app.controls.muted.store(!app.controls.muted.load()); break; } ui_state(); }
-static LRESULT CALLBACK proc(HWND h,UINT m,WPARAM w,LPARAM l){ switch(m){ case WM_CREATE: create_controls(h); create_game(h); return 0; case WM_COMMAND: if(!game_command(LOWORD(w))) command(h,LOWORD(w)); return 0; case WM_ROUTE_DONE: { std::unique_ptr<std::string> result(reinterpret_cast<std::string*>(l)); if(app.worker.joinable()) app.worker.join(); app.running=false; if(app.closing){ DestroyWindow(h); return 0; } ui_state(); SetWindowTextW(app.status,L"Local route stopped."); auto msg=widen(result?*result:std::string("Route ended.")); MessageBoxW(h,msg.c_str(),L"Local route result",MB_OK); return 0; } case WM_CLOSE: if(app.running){ app.closing=true; app.controls.stop.store(true); ui_state(); SetWindowTextW(app.status,L"Stopping before closing..."); } else DestroyWindow(h); return 0; case WM_DESTROY: app.controls.stop.store(true); if(app.worker.joinable()) app.worker.join(); PostQuitMessage(0); return 0; } return DefWindowProcW(h,m,w,l); }
-int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int show){ HRESULT hr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED); if(FAILED(hr)){ MessageBoxW(nullptr,L"COM initialization failed.",L"PowerMix local UI",MB_OK|MB_ICONERROR); return 1; } WNDCLASSW wc{}; wc.lpfnWndProc=proc; wc.hInstance=instance; wc.lpszClassName=L"PowerMixLocalPrototype"; wc.hCursor=LoadCursorW(nullptr,IDC_ARROW); wc.hbrBackground=reinterpret_cast<HBRUSH>(COLOR_WINDOW+1); if(!RegisterClassW(&wc)){ CoUninitialize(); return 1; } RECT r{0,0,640,375}; DWORD style=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX; AdjustWindowRect(&r,style,FALSE); HWND h=CreateWindowW(wc.lpszClassName,L"PowerMix - Experimental local route",style,CW_USEDEFAULT,CW_USEDEFAULT,r.right-r.left,r.bottom-r.top,nullptr,nullptr,instance,nullptr); if(!h){ CoUninitialize(); return 1; } ShowWindow(h,show); UpdateWindow(h); MSG msg{}; while(GetMessageW(&msg,nullptr,0,0)>0){ TranslateMessage(&msg); DispatchMessageW(&msg); } CoUninitialize(); return static_cast<int>(msg.wParam); }
+namespace {
+enum { ID_START=100, ID_STOP, ID_REFRESH, ID_MUTE, ID_LAN, ID_GAME, ID_CHAT, ID_MASTER, ID_MIC };
+constexpr UINT WM_ROUTE_DONE=WM_APP+1;
+struct App {
+    HWND combo[5]{}, status{}, start{}, stop{}, refresh{}, mute{}, lan{}, local{}, peer{}, level[4]{}, value[4]{};
+    std::vector<pm::Endpoint> endpoints;
+    pm::LocalRouteControls controls;
+    std::thread worker;
+    bool running=false, closing=false;
+    HFONT heading{};
+};
+App app;
+std::wstring widen(const std::string& s){
+    int n=MultiByteToWideChar(CP_UTF8,0,s.data(),static_cast<int>(s.size()),nullptr,0);
+    std::wstring w(n,L'\0');if(n>0)MultiByteToWideChar(CP_UTF8,0,s.data(),static_cast<int>(s.size()),w.data(),n);return w;
+}
+std::string text(HWND h){wchar_t b[64]{};GetWindowTextW(h,b,64);std::string s;for(wchar_t ch:std::wstring(b)){if(ch>127)return {};s.push_back(char(ch));}return s;}
+HWND make(HWND p,LPCWSTR cls,LPCWSTR label,DWORD style,int x,int y,int w,int h,int id=0){
+    HWND c=CreateWindowExW(0,cls,label,WS_CHILD|WS_VISIBLE|style,x,y,w,h,p,reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),GetModuleHandleW(nullptr),nullptr);
+    SendMessageW(c,WM_SETFONT,reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)),TRUE);return c;
+}
+bool virtual_name(const pm::Endpoint& ep){return ep.name.find("PowerMix")!=std::string::npos || ep.name.find("Virtual Cable")!=std::string::npos;}
+bool appropriate(const pm::Endpoint& ep,int i){
+    if(ep.capture!=(i==0||i==4))return false;
+    if(i<2)return !virtual_name(ep);
+    if(i==2)return ep.name=="Speakers (Virtual Cable 01)"||ep.name.find("PowerMix Game")!=std::string::npos;
+    if(i==3)return ep.name=="Speakers (Virtual Cable 02)"||ep.name.find("PowerMix Mic Feed")!=std::string::npos;
+    return ep.name=="Microphone (Virtual Cable 02)"||ep.name.find("PowerMix Microphone")!=std::string::npos;
+}
+bool checked(HWND h){return SendMessageW(h,BM_GETCHECK,0,0)==BST_CHECKED;}
+bool selected(pm::Endpoint (&out)[5]){
+    for(int i=0;i<5;++i){
+        LRESULT n=SendMessageW(app.combo[i],CB_GETCURSEL,0,0);if(n==CB_ERR)return false;
+        LRESULT j=SendMessageW(app.combo[i],CB_GETITEMDATA,n,0);if(j<0||static_cast<size_t>(j)>=app.endpoints.size())return false;
+        out[i]=app.endpoints[static_cast<size_t>(j)];
+    }
+    return true;
+}
+void ui_state(){
+    bool idle=!app.running&&!app.closing;
+    pm::Endpoint ep[5];EnableWindow(app.start,idle&&selected(ep));EnableWindow(app.stop,app.running&&!app.closing);
+    EnableWindow(app.refresh,idle);EnableWindow(app.lan,idle);EnableWindow(app.local,idle&&checked(app.lan));EnableWindow(app.peer,idle&&checked(app.lan));
+    for(HWND c:app.combo)EnableWindow(c,idle);
+    SetWindowTextW(app.mute,app.controls.muted.load()?L"Unmute microphone":L"Mute microphone");
+}
+void refresh(HWND h){
+    try {
+        pm::Endpoint old[5];selected(old);app.endpoints=pm::endpoints();
+        for(int i=0;i<5;++i){
+            SendMessageW(app.combo[i],CB_RESETCONTENT,0,0);int matches=0,select=-1;
+            for(size_t j=0;j<app.endpoints.size();++j){
+                const auto& ep=app.endpoints[j];if(!appropriate(ep,i))continue;
+                auto label=widen(ep.name);
+                if(!ep.roles.empty())label+=L" ("+widen(ep.roles)+L")";
+                LRESULT n=SendMessageW(app.combo[i],CB_ADDSTRING,0,reinterpret_cast<LPARAM>(label.c_str()));
+                if(n<0)continue;SendMessageW(app.combo[i],CB_SETITEMDATA,n,static_cast<LPARAM>(j));++matches;
+                if(ep.id==old[i].id)select=static_cast<int>(n);
+            }
+            if(select<0&&matches==1)select=0;
+            if(select>=0)SendMessageW(app.combo[i],CB_SETCURSEL,select,0);
+        }
+        pm::Endpoint ep[5];SetWindowTextW(app.status,selected(ep)?L"Ready. Select virtual game and microphone devices in CS2.":L"Select physical devices and provide two virtual cable pairs; then Refresh.");
+    }catch(const std::exception& e){app.endpoints.clear();for(HWND c:app.combo)SendMessageW(c,CB_RESETCONTENT,0,0);auto msg=widen(e.what());MessageBoxW(h,msg.c_str(),L"Device enumeration failed",MB_OK|MB_ICONERROR);}
+    ui_state();
+}
+void start_route(HWND h){
+    if(app.running||app.closing)return;
+    pm::Endpoint ep[5];if(!selected(ep))return;
+    if((ep[2].name.find("PowerMix")!=std::string::npos)!=(ep[3].name.find("PowerMix")!=std::string::npos)||
+       (ep[2].name.find("PowerMix")!=std::string::npos)!=(ep[4].name.find("PowerMix")!=std::string::npos)){
+        MessageBoxW(h,L"Use either both Virtual Cable pairs or all first-party PowerMix endpoints.",L"Invalid route",MB_OK|MB_ICONWARNING);return;
+    }
+    bool use_lan=checked(app.lan);pm::VoiceConfig cfg;cfg.local=text(app.local);cfg.peer=text(app.peer);cfg.seconds=0;
+    if(use_lan){
+        if(!pm::voice_private_ip(cfg.local)||!pm::voice_private_ip(cfg.peer)||cfg.local==cfg.peer){MessageBoxW(h,L"Enter distinct private IPv4 addresses for both PCs.",L"LAN configuration",MB_OK|MB_ICONWARNING);return;}
+        if(MessageBoxW(h,L"Start microphone and unencrypted peer-to-peer voice on this trusted private LAN? No audio is sent until a peer session is established.",L"Start PowerMix LAN",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+    }
+    app.controls.stop=false;app.controls.ready=false;app.controls.connected=false;app.running=true;ui_state();
+    SetWindowTextW(app.status,L"Opening exclusive audio devices...");
+    try{
+        app.worker=std::thread([h,a=ep[0],b=ep[1],c=ep[2],d=ep[3],e=ep[4],cfg,use_lan]{
+            std::string result;bool success=false;HRESULT hr=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
+            if(FAILED(hr))result="COM initialization failed.";
+            else {try{result=pm::mix_session(a,b,c,d,e,use_lan?&cfg:nullptr,app.controls);success=true;}catch(const std::exception& ex){result=ex.what();}catch(...){result="Unknown audio failure.";}CoUninitialize();}
+            auto p=new std::string(std::move(result));if(!PostMessageW(h,WM_ROUTE_DONE,success?1:0,reinterpret_cast<LPARAM>(p)))delete p;
+        });
+    }catch(const std::exception& ex){app.running=false;ui_state();MessageBoxW(h,widen(ex.what()).c_str(),L"Could not start",MB_OK|MB_ICONERROR);}
+}
+void levels(){
+    std::atomic<unsigned>* dest[]={&app.controls.game_gain,&app.controls.chat_gain,&app.controls.master_gain,&app.controls.mic_gain};
+    for(int i=0;i<4;++i){auto n=static_cast<unsigned>(SendMessageW(app.level[i],TBM_GETPOS,0,0));dest[i]->store(n);SetWindowTextW(app.value[i],(std::to_wstring(n)+L"%").c_str());}
+}
+void create_controls(HWND h){
+    app.heading=CreateFontW(-28,0,0,0,FW_BOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");
+    auto title=make(h,L"STATIC",L"PowerMix",0,24,16,620,38);if(app.heading)SendMessageW(title,WM_SETFONT,reinterpret_cast<WPARAM>(app.heading),TRUE);
+    make(h,L"STATIC",L"Game audio + low-latency LAN voice",0,26,53,620,22);
+    const wchar_t* labels[]={L"Physical microphone",L"Physical headphones",L"Game output (CS2)",L"Internal mic feed",L"Virtual mic (CS2)"};
+    for(int i=0;i<5;++i){
+        int y=91+i*34;make(h,L"STATIC",labels[i],0,24,y+4,180,22);
+        app.combo[i]=make(h,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_VSCROLL|WS_TABSTOP,205,y,443,220,200+i);
+    }
+    app.lan=make(h,L"BUTTON",L"Enable trusted LAN voice",BS_AUTOCHECKBOX|WS_TABSTOP,24,269,220,24,ID_LAN);
+    make(h,L"STATIC",L"This PC IPv4",0,24,302,100,22);app.local=make(h,L"EDIT",L"",WS_BORDER|WS_TABSTOP|ES_AUTOHSCROLL,126,299,170,26);
+    make(h,L"STATIC",L"Peer IPv4",0,330,302,100,22);app.peer=make(h,L"EDIT",L"",WS_BORDER|WS_TABSTOP|ES_AUTOHSCROLL,432,299,216,26);
+    const wchar_t* names[]={L"Game",L"Chat",L"Master",L"Microphone"};
+    int init[]={100,100,75,100};
+    for(int i=0;i<4;++i){int y=343+i*38;make(h,L"STATIC",names[i],0,24,y+6,110,23);
+        app.level[i]=make(h,TRACKBAR_CLASSW,L"",TBS_AUTOTICKS|WS_TABSTOP,132,y,440,30,ID_GAME+i);
+        SendMessageW(app.level[i],TBM_SETRANGE,TRUE,MAKELPARAM(0,i==2?100:200));SendMessageW(app.level[i],TBM_SETTICFREQ,25,0);SendMessageW(app.level[i],TBM_SETPOS,TRUE,init[i]);
+        app.value[i]=make(h,L"STATIC",L"",0,590,y+6,60,24);}
+    app.mute=make(h,L"BUTTON",L"Mute microphone",WS_TABSTOP,24,505,150,32,ID_MUTE);
+    app.refresh=make(h,L"BUTTON",L"Refresh devices",WS_TABSTOP,184,505,130,32,ID_REFRESH);
+    app.start=make(h,L"BUTTON",L"Start",WS_TABSTOP|BS_DEFPUSHBUTTON,430,505,105,32,ID_START);
+    app.stop=make(h,L"BUTTON",L"Stop",WS_TABSTOP,545,505,103,32,ID_STOP);
+    app.status=make(h,L"STATIC",L"",0,24,553,624,45);
+    levels();refresh(h);SetTimer(h,1,250,nullptr);
+}
+LRESULT CALLBACK proc(HWND h,UINT m,WPARAM w,LPARAM l){
+    switch(m){
+        case WM_CREATE:create_controls(h);return 0;
+        case WM_HSCROLL:levels();return 0;
+        case WM_TIMER:if(app.running&&!app.closing&&!app.controls.stop.load()){
+            SetWindowTextW(app.status,app.controls.ready.load()?(checked(app.lan)?(app.controls.connected.load()?L"Running: game + LAN voice":L"Running: local audio; waiting for LAN peer"):L"Running: local game and microphone"):L"Opening exclusive audio devices...");
+        }return 0;
+        case WM_COMMAND:
+            if(app.closing)return 0;
+            switch(LOWORD(w)){
+                case ID_START:start_route(h);break;
+                case ID_STOP:app.controls.stop=true;SetWindowTextW(app.status,L"Stopping...");break;
+                case ID_REFRESH:if(!app.running)refresh(h);break;
+                case ID_MUTE:app.controls.muted=!app.controls.muted.load();break;
+            }ui_state();return 0;
+        case WM_ROUTE_DONE:{
+            std::unique_ptr<std::string> result(reinterpret_cast<std::string*>(l));if(app.worker.joinable())app.worker.join();app.running=false;
+            if(app.closing){DestroyWindow(h);return 0;}
+            ui_state();SetWindowTextW(app.status,w?L"Stopped. Physical devices released.":L"Audio route failed. Check devices and retry.");
+            if(!w&&result)MessageBoxW(h,widen(*result).c_str(),L"PowerMix audio error",MB_OK|MB_ICONERROR);return 0;}
+        case WM_CLOSE:if(app.running){app.closing=true;app.controls.stop=true;ui_state();SetWindowTextW(app.status,L"Stopping before closing...");}else DestroyWindow(h);return 0;
+        case WM_DESTROY:KillTimer(h,1);app.controls.stop=true;if(app.worker.joinable())app.worker.join();if(app.heading)DeleteObject(app.heading);PostQuitMessage(0);return 0;
+    }return DefWindowProcW(h,m,w,l);
+}
+}
+int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int show){
+    HRESULT hr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);if(FAILED(hr))return 1;
+    INITCOMMONCONTROLSEX common{sizeof(common),ICC_BAR_CLASSES};InitCommonControlsEx(&common);
+    WNDCLASSW wc{};wc.lpfnWndProc=proc;wc.hInstance=instance;wc.lpszClassName=L"PowerMixDesktop";wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.hbrBackground=reinterpret_cast<HBRUSH>(COLOR_WINDOW+1);
+    if(!RegisterClassW(&wc)){CoUninitialize();return 1;}
+    RECT r{0,0,672,610};DWORD style=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX;AdjustWindowRect(&r,style,FALSE);
+    HWND h=CreateWindowW(wc.lpszClassName,L"PowerMix 0.4.0",style,CW_USEDEFAULT,CW_USEDEFAULT,r.right-r.left,r.bottom-r.top,nullptr,nullptr,instance,nullptr);
+    if(!h){CoUninitialize();return 1;}ShowWindow(h,show);UpdateWindow(h);
+    MSG msg{};while(GetMessageW(&msg,nullptr,0,0)>0){if(!IsDialogMessageW(h,&msg)){TranslateMessage(&msg);DispatchMessageW(&msg);}}CoUninitialize();return static_cast<int>(msg.wParam);
+}

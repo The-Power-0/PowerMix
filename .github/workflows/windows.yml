@@ -1,7 +1,7 @@
 name: Windows build
 on:
   push:
-    branches: [main]
+    branches: [main, 'development/mixamp-release']
     tags: ['v*']
   pull_request:
   workflow_dispatch:
@@ -28,7 +28,7 @@ jobs:
           Get-FileHash dist/PowerMix.exe -Algorithm SHA256 | Format-List | Out-File dist/SHA256.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: PowerMix-v0.3.0-windows-x64
+          name: PowerMix-v0.4.0-windows-x64
           path: dist/
           if-no-files-found: error
       - name: Package experimental local UI
@@ -36,11 +36,11 @@ jobs:
         run: |
             New-Item -ItemType Directory -Path ui-dist | Out-Null
             Copy-Item build/Release/PowerMixLocalUI.exe, LICENSE -Destination ui-dist
-            "Experimental local route only. No LAN mix or installer. Not a release; runtime unvalidated." | Set-Content ui-dist/EXPERIMENTAL.txt
+            "Experimental combined desktop route. No installer. Runtime unvalidated." | Set-Content ui-dist/EXPERIMENTAL.txt
             Get-FileHash ui-dist/PowerMixLocalUI.exe -Algorithm SHA256 | Format-List | Out-File ui-dist/SHA256.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: PowerMix-local-ui-experimental
+          name: PowerMix-v0.4.0-desktop-experimental
           path: ui-dist/
           if-no-files-found: error
 
@@ -66,7 +66,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: PowerMix-v0.3.0-windows-x64
+          name: PowerMix-v0.4.0-windows-x64
           path: bundle
       - uses: actions/download-artifact@v4
         with:

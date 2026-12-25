@@ -2,13 +2,10 @@
 
 **Native Windows audio control and ultra-low-latency LAN voice — without additional hardware.**
 
-## MixAmp branch status (work in progress)
+## v0.4.0 — Integrated MixAmp alpha
+The native desktop now combines local virtual routes and optional persistent trusted-LAN voice in one physical duplex audio path. Game stereo and received mono chat are mixed into the exclusive headphones; processed physical microphone goes independently to the virtual capture route and, only when explicitly enabled and peer-connected, to LAN voice. Game, chat, master and mic gain are independent. Stop releases streams. The desktop can run locally without a peer; CS2 routes must be selected manually. No game injection. See [repository audit](docs/REPO-AUDIT.md).
 
-This branch is not a 0.4.0 or 0.5.0 release. It adds a tested mixer primitive and experimental microphone gain to the bounded local route. The game/chat mixer is not connected to live routing; the graphical interface is not implemented.
-
-In option 15, `+` and `-` adjust microphone gain from 0 to 200%, `M` mutes, and `Q` stops the test. Gain is smoothed and output is clipped. This local route and its controls have not been validated end to end with CS2 or the standalone setup.
-
-`PowerMixMixTests` exercises the mixer primitive through CTest. Passing unit tests does not establish device routing, latency, drift, or audio quality in use. Do not treat CI artifacts from this branch as releases.
+This is a development milestone, not a validated production release. The integrated virtual route, queue timing, virtual device format, actual microphone isolation and CS2 performance must be tested on Windows. The LAN remains plaintext, trusted networks only. The original CLI diagnostics remain available.
 
 ## Experimental Virtual Cables route (branch prototype)
 
