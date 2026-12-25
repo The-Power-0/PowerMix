@@ -2,7 +2,7 @@
 // inside an isolated process and only on a newly resolved host streaming pin.
 using RtClock=std::chrono::steady_clock;
 struct ActiveResult{
-    bool functional=false,strict=false,started=false;
+    bool functional=false,strict=false,started=false,discovery=false,safe=true;
     RtClock::time_point start{},end{};
     std::string json;
 };
@@ -67,6 +67,11 @@ struct RtPriority {
     RtPriority(){DWORD task=0;h=AvSetMmThreadCharacteristicsW(L"Pro Audio",&task);if(h)high=AvSetMmThreadPriority(h,AVRT_PRIORITY_HIGH)!=FALSE;}
     ~RtPriority(){if(h)AvRevertMmThreadCharacteristics(h);}
 };
+struct WaveAffinity {
+    DWORD_PTR previous=0,mask=0;
+    explicit WaveAffinity(DWORD_PTR requested):mask(requested){if(mask)previous=SetThreadAffinityMask(GetCurrentThread(),mask);}
+    ~WaveAffinity(){if(previous)SetThreadAffinityMask(GetCurrentThread(),previous);}
+};
 bool safe_silence_mapping(void* address,size_t bytes){
     if(!address||!bytes)return false;
     auto start=reinterpret_cast<uintptr_t>(address);
@@ -123,11 +128,11 @@ uint64_t thread_cpu_ticks(){
     return ticks(kernel)+ticks(user);
 }
 struct PacketMonitor {
-    bool seen=false;uint32_t last=0;uint64_t progressed=0,skipped=0,repeated=0,invalid=0,samples=0;
+    bool seen=false;uint32_t first_value=0,last=0;uint64_t progressed=0,skipped=0,repeated=0,invalid=0,samples=0;
     RtClock::time_point first{},previous{};
     void add(uint32_t value,RtClock::time_point now,unsigned frames){
         ++samples;
-        if(!seen){seen=true;last=value;first=previous=now;return;}
+        if(!seen){seen=true;first_value=last=value;first=previous=now;return;}
         auto delta=packet_delta(value,last);
         auto elapsed=std::chrono::duration<double>(now-previous).count();
         if(!sane_packet_delta(delta,frames,elapsed,48000)){++invalid;last=value;previous=now;return;}
@@ -137,7 +142,8 @@ struct PacketMonitor {
     }
     double ratio(unsigned frames)const{return packet_progress(progressed,frames,48000,std::chrono::duration<double>(previous-first).count());}
     std::string json(unsigned frames)const{
-        return "{\"samples\":"+std::to_string(samples)+",\"progressed_packets\":"+std::to_string(progressed)+
+        return "{\"samples\":"+std::to_string(samples)+",\"first_value\":"+std::to_string(first_value)+
+            ",\"last_value\":"+std::to_string(last)+",\"progressed_packets\":"+std::to_string(progressed)+
             ",\"coalesced_or_skipped_packets\":"+std::to_string(skipped)+",\"repeated\":"+std::to_string(repeated)+
             ",\"invalid_deltas\":"+std::to_string(invalid)+",\"frame_progress_ratio\":"+number(ratio(frames))+"}";
     }
@@ -145,15 +151,22 @@ struct PacketMonitor {
 bool unsupported_property(DWORD err){
     return err==ERROR_NOT_SUPPORTED||err==ERROR_INVALID_FUNCTION||err==ERROR_NOT_FOUND||err==ERROR_SET_NOT_FOUND;
 }
-ActiveResult active_trial(const Filter& filter,const CandidatePin& p,unsigned requested,int seconds){
+ActiveResult active_trial(const Filter& filter,const CandidatePin& p,unsigned requested,int seconds,WaveProfile profile,DWORD_PTR affinity_mask){
     ActiveResult result;std::ostringstream o;
     o<<"{\"direction\":"<<q(p.capture?"capture":"render")<<",\"filter_index\":"<<p.filter+1<<",\"pin_id\":"<<p.pin
-     <<",\"requested_frames\":"<<requested<<",\"requested_buffer_ms\":"<<number(ms(requested,48000));
+     <<",\"requested_frames\":"<<requested<<",\"requested_buffer_ms\":"<<number(ms(requested,48000))
+     <<",\"profile\":"<<q(wave_profile_name(profile));
     ActivePin s;
     auto finish=[&](const std::string& phase,DWORD error){
-        s.cleanup();o<<",\"phase\":"<<q(phase)<<",\"error_code\":"<<error<<",\"cleanup_error\":"<<s.cleanup_error
+        s.cleanup();
+        if(s.cleanup_error||phase=="mapped_position_read"||phase=="exception"){
+            result.safe=false;result.functional=result.strict=result.discovery=false;
+        }
+        o<<",\"phase\":"<<q(phase)<<",\"error_code\":"<<error<<",\"cleanup_error\":"<<s.cleanup_error
          <<",\"stream_started\":"<<(result.started?"true":"false")<<",\"functional_candidate\":"<<(result.functional?"true":"false")
-         <<",\"strict_candidate\":"<<(result.strict?"true":"false")<<"}";result.json=o.str();return result;
+         <<",\"strict_candidate\":"<<(result.strict?"true":"false")
+         <<",\"discovery_candidate\":"<<(result.discovery?"true":"false")
+         <<",\"safe_to_continue\":"<<(result.safe?"true":"false")<<"}";result.json=o.str();return result;
     };
     try{
         if(!s.notification.valid()||!s.io.completion.valid())return finish("create_event",GetLastError());
@@ -234,34 +247,52 @@ ActiveResult active_trial(const Filter& filter,const CandidatePin& p,unsigned re
         }
         o<<",\"packetized_silent_render\":"<<(packet_write?"true":"false");
         std::vector<double> gaps,packet_age;
+        struct WriteObservation{double elapsed_ms;uint32_t current,next;DWORD error;};
+        std::vector<WriteObservation> startup_writes;startup_writes.reserve(16);
         gaps.reserve(size_t(seconds)*4000);packet_age.reserve(size_t(seconds)*4000);
+        WaveAffinity affinity(affinity_mask);
+        o<<",\"affinity_requested\":"<<(affinity.mask?"true":"false")
+         <<",\"affinity_applied\":"<<(affinity.previous?"true":"false");
         RtPriority priority;
         LARGE_INTEGER qpf{};QueryPerformanceFrequency(&qpf);
         // One-shot high-resolution timer supplies cursor observations even
         // between notifications. No global timer resolution or priority changes.
         KsHandle timer{CreateWaitableTimerExW(nullptr,nullptr,0x00000002,TIMER_ALL_ACCESS)};
-        // Bounded diagnostic polling only, never a production audio path.
-        // On short mapped-register trials, spin between scheduled observations
-        // rather than letting the OS timer wakeup dominate a sub-ms ring.
-        const bool mapped_spin=use_mapped&&priority.high&&seconds<=10;
-        const double poll_seconds=use_mapped?mapped_poll_interval(ring.ActualBufferSize,w.nAvgBytesPerSec):
-            std::min(.001,double(ring.ActualBufferSize)/w.nAvgBytesPerSec/8.0);
+        // Three isolated scheduling profiles: bounded full spin, hybrid
+        // timer + short spin tail, and event/notification plus watchdog timer.
+        // All render profiles independently poll the authoritative packet count.
+        const bool can_spin=use_mapped&&priority.high&&seconds<=10;
+        const double ring_duration=double(ring.ActualBufferSize)/w.nAvgBytesPerSec;
+        const double base_poll=profile==WaveProfile::event_watchdog?
+            std::min(.001,ring_duration/4.0):
+            (use_mapped?mapped_poll_interval(ring.ActualBufferSize,w.nAvgBytesPerSec):std::min(.001,ring_duration/8.0));
+        const double packet_poll=count_poll_interval(ring.ActualBufferSize/2,w.nAvgBytesPerSec);
+        const double poll_seconds=p.capture?base_poll:std::min(base_poll,packet_poll);
+        const double spin_tail=can_spin&&profile==WaveProfile::hybrid?std::min(.00006,poll_seconds*.30):0;
+        const bool mapped_spin=can_spin&&profile==WaveProfile::spin_affinity;
         const auto poll_interval=std::chrono::duration_cast<RtClock::duration>(std::chrono::duration<double>(poll_seconds));
-        auto arm_poll=[&](){
-            LARGE_INTEGER due{};due.QuadPart=-std::max<LONGLONG>(1,static_cast<LONGLONG>(poll_seconds*10000000.0));
+        const auto tail_interval=std::chrono::duration_cast<RtClock::duration>(std::chrono::duration<double>(spin_tail));
+        auto arm_poll=[&](RtClock::time_point next){
+            double delay=std::chrono::duration<double>(next-RtClock::now()).count()-spin_tail;
+            LARGE_INTEGER due{};due.QuadPart=-std::max<LONGLONG>(1,static_cast<LONGLONG>(delay*10000000.0));
             return timer.valid()&&SetWaitableTimer(timer.h,&due,0,nullptr,nullptr,FALSE)!=FALSE;
         };
         bool timer_ok=!mapped_spin&&timer.valid();
         o<<",\"high_resolution_cursor_timer\":"<<(timer_ok?"true":"false")
          <<",\"cursor_poll_target_ms\":"<<number(poll_seconds*1000.0)
+         <<",\"render_packet_poll_target_ms\":"<<number(p.capture?0.0:packet_poll*1000.0)
          <<",\"cursor_source\":"<<q(use_mapped?"mapped_position_register":"audio_position_ioctl")
-         <<",\"bounded_spin_polling\":"<<(mapped_spin?"true":"false");
+         <<",\"bounded_spin_polling\":"<<(mapped_spin?"true":"false")
+         <<",\"hybrid_spin_tail_us\":"<<number(spin_tail*1e6);
         ResetEvent(s.notification.h);
         auto run_begin=RtClock::now();
         r=s.transition(KSSTATE_RUN);if(!r.ok)return finish("run",r.error);
         result.started=true;result.start=RtClock::now();
         const auto cpu_start=thread_cpu_ticks();
-        auto previous=result.start,last_event=result.start;
+        auto previous=result.start,last_event=result.start,last_progress=result.start;
+        uint64_t independent_count_polls=0;
+        bool notification_starved=false;
+        double max_no_progress_ms=0;
         uint64_t events=0,wait_timeouts=0,read_errors=0,write_errors=0,count_errors=0,position_errors=0,read_backlog=0,timestamp_errors=0;
         uint64_t presentation_samples=0,presentation_regressions=0;
         UINT64 presentation_first=0,presentation_last=0,qpc_first=0,qpc_last=0;
@@ -295,11 +326,19 @@ ActiveResult active_trial(const Filter& filter,const CandidatePin& p,unsigned re
                 else ++position_errors;
             }
         };
+        const auto count_interval=std::chrono::duration_cast<RtClock::duration>(
+            std::chrono::duration<double>(count_poll_interval(static_cast<unsigned>(packet_bytes),w.nAvgBytesPerSec)));
+        auto next_count=result.start;
         auto sample_count=[&](){
             if(!count_supported)return false;
             ULONG count=0;
             auto c=s.io.get(s.pin.h,KSPROPSETID_RtAudio,KSPROPERTY_RTAUDIO_PACKETCOUNT,count);
-            if(c.ok&&c.bytes>=sizeof(count)){counts.add(count,RtClock::now(),frames);return true;}
+            auto observed=RtClock::now();next_count=observed+count_interval;
+            if(c.ok&&c.bytes>=sizeof(count)){
+                auto before=counts.progressed;counts.add(count,observed,frames);
+                if(counts.progressed>before)last_progress=observed;
+                return true;
+            }
             last_count_error=c.error;
             if(!counts.seen&&unsupported_property(c.error))count_supported=false;else ++count_errors;
             return false;
@@ -330,52 +369,68 @@ ActiveResult active_trial(const Filter& filter,const CandidatePin& p,unsigned re
             if(!next_render_packet(current,last_committed,next)){render_failure="missed_packet_deadline";return false;}
             if(next==last_committed)return true;
             auto wr=write(next);
+            if(startup_writes.size()<16)startup_writes.push_back({
+                std::chrono::duration<double,std::milli>(RtClock::now()-result.start).count(),current,next,wr.error});
             if(!wr.ok){last_write_error=wr.error;render_failure="driver_rejected_packet";return false;}
             last_committed=next;++committed_packets;return true;
         };
         if(!service_render(initial_count)){++write_errors;}
         if(!cursor.seen)sample_cursor();
-        if(timer_ok)timer_ok=arm_poll();
         auto next_presentation=result.start;
         auto next_poll=RtClock::now()+poll_interval;
+        if(timer_ok)timer_ok=arm_poll(next_poll);
         const auto deadline=result.start+std::chrono::seconds(seconds);
         while(!write_errors&&!(use_mapped&&position_errors)&&RtClock::now()<deadline){
             DWORD wait=WAIT_TIMEOUT;
             if(mapped_spin){
-                // Only one MMIO read per scheduled interval, not every spin.
-                // On preemption never fabricate missed observations.
                 auto until=std::min(next_poll,deadline);
                 while(RtClock::now()<until)YieldProcessor();
                 wait=WaitForSingleObject(s.notification.h,0);
-                next_poll=RtClock::now()+poll_interval;
             }else{
                 HANDLE handles[]={s.notification.h,timer.h};
                 wait=WaitForMultipleObjects(timer_ok?2:1,handles,FALSE,50);
+                if(wait==WAIT_OBJECT_0+1&&spin_tail>0){
+                    // Bound the spin tail even if the timer was signaled early.
+                    auto until=std::min({next_poll,deadline,RtClock::now()+tail_interval});
+                    while(RtClock::now()<until)YieldProcessor();
+                }
             }
             auto now=RtClock::now();
             if(wait==WAIT_TIMEOUT){if(!mapped_spin)++wait_timeouts;}
             else if(wait!=WAIT_OBJECT_0&&wait!=WAIT_OBJECT_0+1)return finish("wait_dma_event",GetLastError());
-            const bool notified=wait==WAIT_OBJECT_0;
+            bool notified=wait==WAIT_OBJECT_0;
+            // If the timer fired first, collect any DMA event already pending.
+            if(!notified&&wait==WAIT_OBJECT_0+1)notified=WaitForSingleObject(s.notification.h,0)==WAIT_OBJECT_0;
             if(notified){
                 last_event=now;
                 if(events&&gaps.size()<gaps.capacity())gaps.push_back(std::chrono::duration<double,std::milli>(now-previous).count());
                 previous=now;++events;
             }
-            if(now-last_event>=std::chrono::milliseconds(250)){stalled=true;break;}
-            // Sample at timer ticks and on a notification if the timer is
-            // unavailable. A late timer tick is recorded as an ambiguous gap.
-            bool poll=mapped_spin||wait==WAIT_OBJECT_0+1||!timer_ok||
-                (notified&&WaitForSingleObject(timer.h,0)==WAIT_OBJECT_0);
-            if(poll){sample_cursor();if(timer_ok)timer_ok=arm_poll();}
+            bool poll=mapped_spin||wait==WAIT_OBJECT_0+1||!timer_ok||now>=next_poll;
+            if(poll){
+                auto before=cursor.advanced;
+                sample_cursor();
+                if(cursor.advanced>before)last_progress=RtClock::now();
+                next_poll=RtClock::now()+poll_interval;
+                if(timer_ok)timer_ok=arm_poll(next_poll);
+            }
             if(use_mapped&&position_errors)break;
             bool got_count=false;
-            if(notified)got_count=sample_count();
-            if(!p.capture&&packet_write&&(notified||(!count_supported&&poll))){
-                // With a modern count, service exactly the next packet. With
-                // legacy cursor scheduling, obtain a fresh bounded observation.
-                if(!count_supported&&!poll)sample_cursor();
+            // Read packet count even when no DMA event arrived. This does not
+            // fabricate a packet number or bypass driver submission rules.
+            bool count_due=!p.capture&&count_supported&&RtClock::now()>=next_count;
+            if(notified||count_due){
+                if(count_due&&!notified)++independent_count_polls;
+                got_count=sample_count();
+            }
+            if(!p.capture&&packet_write&&(got_count||(!count_supported&&(notified||poll)))){
+                if(!count_supported&&!poll){
+                    auto before=cursor.advanced;sample_cursor();
+                    if(cursor.advanced>before)last_progress=RtClock::now();
+                }
                 if(!service_render(got_count)){++write_errors;break;}
             }
+            if(count_errors&&packet_write){render_failure="packet_count_query_failed";break;}
             if(notified&&p.capture&&read_supported){
                 for(unsigned i=0;i<4;i++){
                     KSRTAUDIO_GETREADPACKET_INFO info{};
@@ -385,7 +440,9 @@ ActiveResult active_trial(const Filter& filter,const CandidatePin& p,unsigned re
                         if(!reads.seen&&unsupported_property(rd.error))read_supported=false;else ++read_errors;
                         break;
                     }
+                    auto before=reads.progressed;
                     reads.add(info.PacketNumber,RtClock::now(),frames);
+                    if(reads.progressed>before)last_progress=RtClock::now();
                     LARGE_INTEGER at{};QueryPerformanceCounter(&at);
                     if(qpf.QuadPart>0&&info.PerformanceCounterValue&&info.PerformanceCounterValue<=static_cast<UINT64>(at.QuadPart)){
                         if(packet_age.size()<packet_age.capacity())packet_age.push_back(double(static_cast<UINT64>(at.QuadPart)-info.PerformanceCounterValue)*1000.0/qpf.QuadPart);
@@ -395,15 +452,22 @@ ActiveResult active_trial(const Filter& filter,const CandidatePin& p,unsigned re
                 }
             }
             if(now>=next_presentation&&presentation_supported){
-                next_presentation=now+std::chrono::milliseconds(25);
+                next_presentation=now+std::chrono::milliseconds(100);
                 KSAUDIO_PRESENTATION_POSITION pos2{};
                 auto pr=s.io.get(s.pin.h,KSPROPSETID_RtAudio,KSPROPERTY_RTAUDIO_PRESENTATION_POSITION,pos2);
                 if(pr.ok&&pr.bytes>=sizeof(pos2)&&pos2.u64QPCPosition){
                     if(!presentation_samples){presentation_first=pos2.u64PositionInBlocks;qpc_first=pos2.u64QPCPosition;}
                     else if(pos2.u64PositionInBlocks<presentation_last||pos2.u64QPCPosition<qpc_last)++presentation_regressions;
+                    else if(pos2.u64PositionInBlocks>presentation_last)last_progress=RtClock::now();
                     presentation_last=pos2.u64PositionInBlocks;qpc_last=pos2.u64QPCPosition;++presentation_samples;
                 }else if(!presentation_samples&&unsupported_property(pr.error))presentation_supported=false;
             }
+            auto checked=RtClock::now();
+            max_no_progress_ms=std::max(max_no_progress_ms,std::chrono::duration<double,std::milli>(checked-last_progress).count());
+            // A missing notification is not proof that DMA stopped. Watch
+            // independent position/packet progress, and record starvation.
+            if(checked-last_event>=std::chrono::milliseconds(250))notification_starved=true;
+            if(checked-last_progress>=std::chrono::milliseconds(250)){stalled=true;break;}
         }
         if(timer.valid())CancelWaitableTimer(timer.h);
         result.end=RtClock::now();
@@ -424,17 +488,27 @@ ActiveResult active_trial(const Filter& filter,const CandidatePin& p,unsigned re
         bool read_consistent=!reads.seen||(read_pass&&!reads.skipped&&!reads.repeated&&!timestamp_errors);
         bool render_consistent=!packet_write||(committed_packets>0&&
             (render_using_cursor?cursor_pass:(count_pass&&!counts.skipped)));
-        result.functional=elapsed>=seconds*.95&&events>2&&!stalled&&!wait_timeouts&&!read_errors&&!write_errors&&!count_errors&&
-            !read_backlog&&!(use_mapped&&position_errors)&&progression&&read_consistent&&render_consistent&&
+        bool healthy=elapsed>=seconds*.95&&events>2&&!stalled&&!notification_starved&&!wait_timeouts&&!read_errors&&!write_errors&&!count_errors&&
+            !read_backlog&&!(use_mapped&&position_errors)&&read_consistent&&render_consistent;
+        bool mapped_consistent=!use_mapped||cursor_pass||
+            (cursor.discovery_candidate(elapsed)&&realtime_packet_progress(event_ratio));
+        result.functional=healthy&&progression&&mapped_consistent&&
             ((p.capture?(read_pass||count_pass):(count_pass||presentation_pass))||realtime_packet_progress(event_ratio));
-        result.strict=result.functional&&priority.high&&!counts.skipped&&!reads.skipped&&
+        // A segment-only grade may guide subsequent capture experiments.
+        // It never certifies playback, continuous progression or duplex.
+        bool segment_pass=p.capture&&!position_errors&&cursor.discovery_candidate(elapsed)&&realtime_packet_progress(event_ratio);
+        result.discovery=result.functional||(healthy&&segment_pass&&!counts.seen&&!reads.seen);
+        result.strict=result.functional&&priority.high&&(!affinity.mask||affinity.previous)&&(!use_mapped||cursor_pass)&&!counts.skipped&&!reads.skipped&&
             realtime_packet_progress(event_ratio);
         s.cleanup();
-        if(s.cleanup_error)result.strict=result.functional=false;
+        if(s.cleanup_error){result.strict=result.functional=result.discovery=result.safe=false;}
         o<<",\"elapsed_seconds\":"<<number(elapsed)<<",\"mmcss_high\":"<<(priority.high?"true":"false")
          <<",\"audio_thread_cpu_percent_one_logical_processor\":"<<number(cpu_end>=cpu_start&&elapsed>0?
              double(cpu_end-cpu_start)/100000.0/elapsed:std::numeric_limits<double>::quiet_NaN())
          <<",\"dma_notifications\":"<<events<<",\"wait_timeouts\":"<<wait_timeouts<<",\"stalled\":"<<(stalled?"true":"false")
+         <<",\"notification_starved\":"<<(notification_starved?"true":"false")
+         <<",\"max_no_progress_ms\":"<<number(max_no_progress_ms)
+         <<",\"independent_packet_count_polls\":"<<independent_count_polls
          <<",\"notification_gap_p50_ms\":"<<number(percentile(gaps,.5))<<",\"notification_gap_p95_ms\":"<<number(percentile(gaps,.95))
          <<",\"notification_gap_max_ms\":"<<number(percentile(gaps,1))
          <<",\"packet_count\":"<<counts.json(frames)<<",\"capture_read_packets\":"<<reads.json(frames)
@@ -451,6 +525,10 @@ ActiveResult active_trial(const Filter& filter,const CandidatePin& p,unsigned re
          <<",\"cursor_max_observation_gap_ms\":"<<number(cursor.max_gap*1000.0)
          <<",\"cursor_max_query_ms\":"<<number(cursor.max_query*1000.0)
          <<",\"cursor_progress_ratio\":"<<number(cursor.ratio())<<",\"cursor_verified\":"<<(cursor_pass?"true":"false")
+         <<",\"cursor_covered_fraction\":"<<number(cursor.covered_ratio(elapsed))
+         <<",\"cursor_ambiguous_seconds\":"<<number(cursor.ambiguous_seconds)
+         <<",\"cursor_segment_progress_ratio\":"<<number(cursor.segment_ratio())
+         <<",\"cursor_segment_discovery_grade\":"<<(segment_pass?"true":"false")
          <<",\"cursor_timer_operational\":"<<(timer_ok?"true":"false")
          <<",\"notification_progress_ratio\":"<<number(event_ratio)
          <<",\"render_cursor_start_anchor\":"<<(render_cursor_anchor?"true":"false")
@@ -460,9 +538,19 @@ ActiveResult active_trial(const Filter& filter,const CandidatePin& p,unsigned re
          <<",\"progression_source\":"<<q(p.capture?(read_pass?"read_packet":count_pass?"packet_count":cursor_pass?cursor_grade_source:"unverified"):
             (count_pass?"packet_count":presentation_pass?"presentation_position":cursor_pass?cursor_grade_source:"unverified"))
          <<",\"presentation_samples\":"<<presentation_samples<<",\"presentation_progress_ratio\":"<<number(presentation_ratio)
-         <<",\"presentation_regressions\":"<<presentation_regressions;
-        return finish(write_errors?"render_packet_service":use_mapped&&position_errors?"mapped_position_read":"complete",
-            write_errors?last_write_error:use_mapped&&position_errors?last_position_error:0);
+         <<",\"presentation_regressions\":"<<presentation_regressions
+         <<",\"mapped_register_consistent\":"<<(mapped_consistent?"true":"false")
+         <<",\"render_startup_submissions\":[";
+        for(size_t i=0;i<startup_writes.size();i++){
+            if(i)o<<",";
+            const auto& w=startup_writes[i];
+            o<<"{\"elapsed_ms\":"<<number(w.elapsed_ms)<<",\"current_packet\":"<<w.current
+             <<",\"submitted_packet\":"<<w.next<<",\"error\":"<<w.error<<"}";
+        }
+        o<<"]";
+        return finish(write_errors?"render_packet_service":use_mapped&&position_errors?"mapped_position_read":
+            packet_write&&count_errors?"packet_count_query":stalled?"progress_stalled":"complete",
+            write_errors?last_write_error:use_mapped&&position_errors?last_position_error:packet_write&&count_errors?last_count_error:0);
     }catch(const std::exception& e){
         result.functional=result.strict=false;result.end=RtClock::now();o<<",\"exception\":"<<q(e.what());return finish("exception",ERROR_GEN_FAILURE);
     }

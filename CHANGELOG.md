@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.9 — Playback recovery and adaptive verification
+
+- Poll render packet count independently of notifications; record startup submissions, notification starvation and independent progress stalls.
+- Compare hybrid timer/spin, event watchdog and bounded spin-affinity profiles, with limited retries and distinct allowed logical processors for affinity duplex.
+- Add discovery-only capture grading for bounded missing observations without inferring unseen wraps or certifying continuous streams. Report separately from verified sizes.
+- Keep sequential silence submissions, validated read-only register access, metadata-only capture, cleanup checks, worker isolation, and WASAPI fallback after ordinary failures.
+- Unit tests cover segment-only grading, sparse/stalled rejection, packet polling cadence and stage/profile routing.
+
 ## 0.1.8 — Mapped WaveRT position register lab
 
 - Validate and read the per-pin, driver-mapped hardware position register, with guarded read-only access, bounded offset/width/alignment/accuracy checks, and IOCTL fallback before RUN.

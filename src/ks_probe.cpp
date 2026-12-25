@@ -449,7 +449,7 @@ std::string allocation_trial(const Filter& filter,const CandidatePin& p,unsigned
 #include "wavert_active.inc"
 
 }
-static std::string ks_impl(const Endpoint& mic,const Endpoint& hp,bool allocate,int active_capture,int active_render,int seconds,bool& verified){
+static std::string ks_impl(const Endpoint& mic,const Endpoint& hp,bool allocate,int active_capture,int active_render,int seconds,bool& verified,bool& discovery,bool& safe,WaveProfile profile){
     if(!mic.capture||hp.capture)throw std::runtime_error("Select physical capture and render endpoints");
     auto mp=topology_paths(mic),rp=topology_paths(hp);
     auto fs=filters(mp.paths,rp.paths);
@@ -569,10 +569,24 @@ static std::string ks_impl(const Endpoint& mic,const Endpoint& hp,bool allocate,
     o<<"]";
     if(active_capture>0||active_render>0){
         ActiveResult m,r;
+        DWORD_PTR process_mask=0,system_mask=0,first_cpu=0,second_cpu=0;
+        if(profile==WaveProfile::spin_affinity&&GetProcessAffinityMask(GetCurrentProcess(),&process_mask,&system_mask)){
+            for(unsigned i=0;i<sizeof(DWORD_PTR)*8;i++){
+                DWORD_PTR bit=DWORD_PTR(1)<<i;
+                if(!(process_mask&bit))continue;
+                if(!first_cpu)first_cpu=bit;else{second_cpu=bit;break;}
+            }
+        }
+        o<<",\"distinct_affinity_available\":"<<(second_cpu?"true":"false");
         auto run=[&](const std::optional<CandidatePin>& pin,int frames,ActiveResult& out){
             if(frames<=0){out.json="{\"skipped\":\"Direction not requested\"}";return;}
             if(!pin){out.json="{\"skipped\":\"No unique, available host pin\"}";return;}
-            out=active_trial(fs[pin->filter],*pin,unsigned(frames),seconds);
+            DWORD_PTR mask=0;
+            if(profile==WaveProfile::spin_affinity){
+                if(pin->capture)mask=first_cpu;
+                else mask=second_cpu?second_cpu:first_cpu;
+            }
+            out=active_trial(fs[pin->filter],*pin,unsigned(frames),seconds,profile,mask);
         };
         if(active_capture>0&&active_render>0){
             std::jthread a([&]{run(active_m,active_capture,m);});
@@ -584,6 +598,8 @@ static std::string ks_impl(const Endpoint& mic,const Endpoint& hp,bool allocate,
         verified=(active_capture<=0||m.functional)&&(active_render<=0||r.functional)&&
             (!(active_capture>0&&active_render>0)||overlap>=seconds*.9);
         bool strict=verified&&(active_capture<=0||m.strict)&&(active_render<=0||r.strict);
+        discovery=(active_capture>0&&active_render<=0&&m.discovery)||verified;
+        safe=m.safe&&r.safe;
         o<<",\"active\":{\"capture\":"<<(m.json.empty()?"null":m.json)<<",\"render\":"<<(r.json.empty()?"null":r.json)
          <<",\"overlap_seconds\":"<<number(overlap)<<",\"functional\":"<<(verified?"true":"false")<<",\"strict\":"<<(strict?"true":"false")<<"}";
     }
@@ -593,18 +609,19 @@ static std::string ks_impl(const Endpoint& mic,const Endpoint& hp,bool allocate,
     return o.str();
 }
 std::string ks_inventory(const Endpoint& mic,const Endpoint& hp,bool allocate){
-    bool verified=false;return ks_impl(mic,hp,allocate,0,0,0,verified);
+    bool verified=false,discovery=false,safe=true;
+    return ks_impl(mic,hp,allocate,0,0,0,verified,discovery,safe,WaveProfile::hybrid);
 }
 std::string wavert_stage(const Endpoint& mic,const Endpoint& hp,int seconds,int stage){
-    if(seconds<3||seconds>30||stage<0||stage>24)throw std::runtime_error("Invalid WaveRT diagnostic stage");
-    const int frame_sizes[]={240,96,48,24};
-    bool verified=false;int cap=0,render=0;
-    if(stage>=1&&stage<=4)cap=frame_sizes[stage-1];
-    if(stage>=5&&stage<=8)render=frame_sizes[stage-5];
-    if(stage>=9){int pair=stage-9;cap=frame_sizes[pair/4];render=frame_sizes[pair%4];}
-    // Active workers re-resolve physical endpoints each time, no saved pin ID reuse.
-    auto payload=ks_impl(mic,hp,stage==0,cap,render,seconds,verified);
-    return "{\"active_verified\":"+std::string(verified?"true":"false")+",\"stage\":"+std::to_string(stage)+
-        ",\"capture_requested_frames\":"+std::to_string(cap)+",\"render_requested_frames\":"+std::to_string(render)+",\"diagnostics\":"+payload+"}";
+    WaveStage trial;
+    if(seconds<3||seconds>30||!decode_wave_stage(stage,trial))throw std::runtime_error("Invalid WaveRT diagnostic stage");
+    bool verified=false,discovery=false,safe=true;
+    auto payload=ks_impl(mic,hp,stage==0,int(trial.capture),int(trial.render),seconds,verified,discovery,safe,trial.profile);
+    return "{\"active_verified\":"+std::string(verified?"true":"false")+
+        ",\"active_discovery_candidate\":"+(discovery?"true":"false")+
+        ",\"active_safe_to_continue\":"+(safe?"true":"false")+
+        ",\"stage\":"+std::to_string(stage)+",\"profile\":"+q(wave_profile_name(trial.profile))+
+        ",\"capture_requested_frames\":"+std::to_string(trial.capture)+
+        ",\"render_requested_frames\":"+std::to_string(trial.render)+",\"diagnostics\":"+payload+"}";
 }
 }

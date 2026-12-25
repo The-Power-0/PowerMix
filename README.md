@@ -2,7 +2,19 @@
 
 **Native Windows audio control and ultra-low-latency LAN voice — without additional hardware.**
 
-## v0.1.8 — Mapped position register lab (experimental)
+## v0.1.9 — Playback recovery and adaptive verification lab (experimental)
+
+The Lenovo v0.1.8 report confirmed validated mapped position registers on both pins. Capture ran five seconds with 19,880 position observations (99.90% observed byte progression), but one ambiguous gap prevented full verification. Render opened, entered RUN, and accepted packets 1 and 2 after packet zero was primed, but the mapped position then remained stationary and just one notification was observed. No active sub-ms or duplex result was established.
+
+- Compare three isolated playback strategies: timer + short hybrid spin tail, event-driven with a high-resolution watchdog, and bounded mapped-register spin with logical processor affinity. All query the supported packet counter independently of DMA events; write only sequential driver-accepted silent packets. Startup submission diagnostics show current/next indices and errors. A nominal counter cannot override a contradictory mapped register.
+- Report progress stalls separately from notification starvation. Sample presentation data less often during service, and record count polls without notifications.
+- A questionable capture trace may receive **discovery-only** status if at least 99% of trial time is unambiguously observed, observed segments and notification cadence both track real time, and there are no invalid deltas, service errors or stalls. Ambiguous intervals are excluded, never reconstructed. This grade can guide testing smaller capture buffers but cannot qualify as verified streaming or seed duplex.
+- Retry failed normal trials with alternate profiles; report best verified capture/render sizes separately from exploratory capture. Abort all subsequent audio tests after a worker fault, register read fault or failed cleanup.
+- Hybrid and watchdog profiles yield between polls; compare their CPU usage against the bounded spin profile. The affinity profile uses allowed logical processors (separate ones for paired streams when available), restored on thread exit. No system or driver settings are changed.
+
+**Option 12 retest:** restart the Lenovo, close other audio apps, select Realtek microphone and headphones, 5 seconds, RUN. Expect more trials than v0.1.8; send the PowerMix-report-wavert JSON (and progress JSONL if a worker fails). Keep volume low. This remains metadata-only capture and silent playback; no actual voice/game routing or measured mouth-to-ear latency.
+
+## v0.1.8 — Mapped position register lab (historical)
 
 In v0.1.7 the Lenovo capture stream produced 1,874 notifications (99.95% of the expected count) and 4,044 byte-cursor samples. Six conservative sampling-gap violations blocked verification, despite 99.54% observed byte progression. All stopped playback pin opens and the active render pin open failed with resource error 1450; no new playback initialization result was obtained. The isolated WASAPI fallback verified a functional 3 ms capture / 5 ms playback pair, not a strict or acoustic latency result.
 
@@ -216,6 +228,7 @@ The portable core tests also compile on Linux (the application requires Windows)
 | 0.1.0 | Latency Lab, device discovery, shared-mode tests, LAN diagnostics |
 | 0.1.1 | Advanced exclusive and paired tests, experimental VB-Cable bridge |
 | 0.1.2 | Fine exclusive-period tuning, clock progression and synthetic CPU verification |
+| 0.1.9 | Independent render packet polling, adaptive profiles, exploration grading and retries |
 | 0.1.8 | Validated mapped position register, bounded polling and render-first trials |
 | 0.1.7 | Legacy cursor progression verification and deferred playback priming |
 | 0.1.6 | Active isolated WaveRT notification streaming, engine role resolution and diagnostic fallback |

@@ -2,6 +2,7 @@
 // Only used by main.cpp on Windows.
 #include "audio.hpp"
 #include "core.hpp"
+#include "wavert_math.hpp"
 #include <windows.h>
 #include <filesystem>
 #include <iostream>
@@ -136,52 +137,101 @@ inline std::string wavert_supervised(const Endpoint& mic,const Endpoint& hp,int 
         std::cout<<(r.ok?"completed":"worker failed; report preserved")<<"\n"<<std::flush;
         return r;
     };
-    // A child returns an explicit top-level grade; do not confuse successful
-    // process exit or stopped allocation with verified active streaming.
+    // Only explicit top-level grades influence the sweep. Discovery-only
+    // capture is not an active verified result and cannot seed duplex.
     auto pass=[](const schedule_detail::ChildResult& r){
         return r.ok&&r.json.starts_with("{\"active_verified\":true,");
     };
-    // Every active worker re-resolves the exact endpoint/host pin. Avoid the
-    // 36 stopped allocation opens from previous labs; option 10 retains them.
-    // Render first, so its resource failure cannot be blamed on a prior sweep.
-    int best_capture=-1,best_render=-1;
-    bool capture_worker_crashed=false,render_worker_crashed=false;
+    auto exploratory=[](const schedule_detail::ChildResult& r){
+        return r.ok&&r.json.starts_with("{\"active_verified\":false,\"active_discovery_candidate\":true,");
+    };
+    auto safe_to_continue=[](const schedule_detail::ChildResult& r){
+        if(!r.ok)return false;
+        // The worker emits these flags before any hardware data.
+        auto end=r.json.find(",\"stage\":");
+        return end!=std::string::npos&&r.json.substr(0,end).ends_with(",\"active_safe_to_continue\":true");
+    };
+    int best_capture=-1,best_capture_exploratory=-1,best_render=-1;
+    bool unsafe=false;
+    WaveProfile render_profile=WaveProfile::hybrid,capture_profile=WaveProfile::hybrid;
+    WaveProfile verified_capture_profile=WaveProfile::hybrid;
     const char* sizes[]={"5ms","2ms","1ms","0.5ms"};
-    for(int i=0;i<4;i++){
-        auto r=run(std::string("render_")+sizes[i],5+i,seconds);
-        if(!r.ok)render_worker_crashed=true;
-        if(!pass(r))break;
+    auto trial=[&](const std::string& label,int base,WaveProfile profile,int duration){
+        auto r=run(label+"_"+wave_profile_name(profile),wave_stage_id(base,profile),duration);
+        if(!safe_to_continue(r))unsafe=true;
+        return r;
+    };
+    // Compare all three render profiles at baseline on normal failures, then
+    // descend with the working profile and at most two alternatives per size.
+    for(int i=0;i<4&&!unsafe;i++){
+        auto label=std::string("render_")+sizes[i];
+        auto r=trial(label,5+i,render_profile,seconds);
+        if(!pass(r)&&!unsafe){
+            WaveProfile alternate=render_profile==WaveProfile::hybrid?WaveProfile::event_watchdog:WaveProfile::hybrid;
+            r=trial(label+"_retry",5+i,alternate,seconds);
+            if(pass(r))render_profile=alternate;
+            else if(i==0&&!unsafe){
+                r=trial(label+"_retry2",5+i,WaveProfile::spin_affinity,seconds);
+                if(pass(r))render_profile=WaveProfile::spin_affinity;
+            }else if(i>0&&!unsafe&&alternate!=WaveProfile::spin_affinity&&render_profile!=WaveProfile::spin_affinity){
+                // At smaller rings a bounded spin may succeed where timers cannot.
+                r=trial(label+"_retry2",5+i,WaveProfile::spin_affinity,seconds);
+                if(pass(r))render_profile=WaveProfile::spin_affinity;
+            }
+        }
+        if(!pass(r)||unsafe)break;
         best_render=i;
     }
-    // Ordinary diagnostic failures are independent. A native worker failure
-    // stops further direct RUN trials, including mapped-register reads.
-    for(int i=0;i<4&&!render_worker_crashed;i++){
-        auto r=run(std::string("capture_")+sizes[i],1+i,seconds);
-        if(!r.ok)capture_worker_crashed=true;
-        if(!pass(r))break;
-        best_capture=i;
+    for(int i=0;i<4&&!unsafe;i++){
+        auto label=std::string("capture_")+sizes[i];
+        auto r=trial(label,1+i,capture_profile,seconds);
+        bool candidate=exploratory(r);
+        WaveProfile candidate_profile=capture_profile;
+        if(!pass(r)&&!unsafe){
+            auto alternate=capture_profile==WaveProfile::spin_affinity?WaveProfile::hybrid:WaveProfile::spin_affinity;
+            r=trial(label+"_retry",1+i,alternate,seconds);
+            if(pass(r))capture_profile=alternate;
+            else if(exploratory(r)){candidate=true;candidate_profile=alternate;}
+        }
+        if(unsafe)break;
+        if(pass(r)){
+            best_capture=i;verified_capture_profile=capture_profile;
+            best_capture_exploratory=i;
+        }else if(candidate){
+            // At least 99% observed-time coverage, nominal segment progress
+            // and DMA event rate. No missing-lap inference; discovery only.
+            best_capture_exploratory=i;capture_profile=candidate_profile;
+        }else break;
     }
     bool direct_pair=false;int pair_capture=-1,pair_render=-1;
-    if(best_capture>=0&&best_render>=0&&!capture_worker_crashed&&!render_worker_crashed){
-        auto r=run(std::string("duplex_")+sizes[best_capture]+"_"+sizes[best_render],9+best_capture*4+best_render,std::max(10,seconds));
-        if(pass(r)){direct_pair=true;pair_capture=best_capture;pair_render=best_render;}
-        else if(r.ok&&(best_capture>0||best_render>0)){
+    if(best_capture>=0&&best_render>=0&&!unsafe){
+        // Use one common profile in duplex and try a mapped-spin affinity
+        // variant if the first attempt was a normal failure.
+        auto profile=verified_capture_profile==WaveProfile::spin_affinity||render_profile==WaveProfile::spin_affinity?
+            WaveProfile::spin_affinity:render_profile;
+        auto base=9+best_capture*4+best_render;
+        auto r=trial(std::string("duplex_")+sizes[best_capture]+"_"+sizes[best_render],base,profile,std::max(10,seconds));
+        if(pass(r)&&!unsafe){direct_pair=true;pair_capture=best_capture;pair_render=best_render;}
+        else if(!unsafe){
+            auto alternate=profile==WaveProfile::spin_affinity?WaveProfile::hybrid:WaveProfile::spin_affinity;
             int a=std::max(0,best_capture-1),b=std::max(0,best_render-1);
-            r=run(std::string("duplex_conservative_")+sizes[a]+"_"+sizes[b],9+a*4+b,std::max(10,seconds));
-            if(pass(r)){direct_pair=true;pair_capture=a;pair_render=b;}
+            r=trial(std::string("duplex_conservative_")+sizes[a]+"_"+sizes[b],9+a*4+b,alternate,std::max(10,seconds));
+            if(pass(r)&&!unsafe){direct_pair=true;pair_capture=a;pair_render=b;}
         }
     }
     bool fallback=!direct_pair;
-    if(fallback)run("wasapi_exclusive_high_mmcss_fallback",1,std::max(10,seconds),L"--schedule-stage");
+    if(fallback&&!unsafe)run("wasapi_exclusive_high_mmcss_fallback",1,std::max(10,seconds),L"--schedule-stage");
     const int frames[]={240,96,48,24};
     o<<"],\"best_capture_requested_frames\":"<<(best_capture<0?"null":std::to_string(frames[best_capture]))
+      <<",\"best_capture_exploratory_requested_frames\":"<<(best_capture_exploratory<0?"null":std::to_string(frames[best_capture_exploratory]))
       <<",\"best_render_requested_frames\":"<<(best_render<0?"null":std::to_string(frames[best_render]))
       <<",\"verified_duplex\":"<<(direct_pair?"true":"false")
       <<",\"duplex_capture_requested_frames\":"<<(pair_capture<0?"null":std::to_string(frames[pair_capture]))
       <<",\"duplex_render_requested_frames\":"<<(pair_render<0?"null":std::to_string(frames[pair_render]))
       <<",\"stopped_allocation_sweep_skipped\":true"
-      <<",\"wasapi_fallback_attempted\":"<<(fallback?"true":"false")
-      <<",\"note\":\"Diagnostic only: validated read-only position register or IOCTL, capture packet metadata and silent render, no recorded/monitored voice or game audio. Smaller sizes tested only after a functional larger size. Buffer duration is not acoustic latency. No new driver or system configuration changes.\"}";
+      <<",\"direct_trials_stopped_for_safety\":"<<(unsafe?"true":"false")
+      <<",\"wasapi_fallback_attempted\":"<<(fallback&&!unsafe?"true":"false")
+      <<",\"note\":\"Diagnostic only: validated read-only position register or IOCTL, capture packet metadata and silent render, no recorded/monitored voice or game audio. Smaller render sizes require verified progression; capture may descend after a separately labeled discovery-only trace. Only verified sizes seed duplex. Buffer duration is not acoustic latency. No new driver or system configuration changes.\"}";
     return o.str();
 }
 

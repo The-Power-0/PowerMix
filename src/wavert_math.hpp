@@ -40,6 +40,7 @@ struct CursorProgress {
     uint64_t samples=0, advanced=0, wraps=0, ambiguous=0, invalid=0;
     uint64_t first_offset=0,last_offset=0;
     double first_mid=0,last_mid=0,last_begin=0,max_gap=0,max_query=0;
+    double covered_seconds=0,ambiguous_seconds=0;
     bool seen=false;
     void add(uint64_t offset,double begin,double end){
         ++samples;
@@ -58,9 +59,10 @@ struct CursorProgress {
         const uint64_t delta=offset>=last_offset?offset-last_offset:ring-last_offset+offset;
         // Allow cursor quantization up to a quarter ring, but never allow
         // enough time for an unobserved full revolution at nominal rate.
-        if(begin<last_mid||envelope*bytes_per_second>=ring*.5)++ambiguous;
-        else if(double(delta)>envelope*bytes_per_second*1.1+ring*.25)++invalid;
-        else {advanced+=delta;if(offset<last_offset)++wraps;}
+        if(begin<last_mid||envelope*bytes_per_second>=ring*.5){
+            ++ambiguous;ambiguous_seconds+=std::max(0.0,mid-last_mid);
+        }else if(double(delta)>envelope*bytes_per_second*1.1+ring*.25)++invalid;
+        else {advanced+=delta;covered_seconds+=mid-last_mid;if(offset<last_offset)++wraps;}
         last_offset=offset;last_mid=mid;last_begin=begin;
     }
     bool observable() const {return seen&&!ambiguous&&!invalid;}
@@ -73,7 +75,46 @@ struct CursorProgress {
         return observable()&&samples>2&&wraps>0&&last_mid-first_mid>=duration*.95&&
             realtime_packet_progress(ratio());
     }
+    double covered_ratio(double duration) const {
+        return duration>0?covered_seconds/duration:0;
+    }
+    double segment_ratio() const {
+        return covered_seconds>0&&bytes_per_second?double(advanced)/(covered_seconds*bytes_per_second):
+            std::numeric_limits<double>::quiet_NaN();
+    }
+    // Exploration only: discard ambiguous intervals completely. This is not
+    // a continuous cursor proof, and must never be used to schedule writes.
+    bool discovery_candidate(double duration) const {
+        return seen&&!invalid&&samples>2&&wraps>0&&covered_ratio(duration)>=.99&&
+            realtime_packet_progress(segment_ratio());
+    }
 };
+enum class WaveProfile { hybrid=0,event_watchdog=1,spin_affinity=2 };
+inline const char* wave_profile_name(WaveProfile profile){
+    switch(profile){
+        case WaveProfile::hybrid:return "hybrid";
+        case WaveProfile::event_watchdog:return "event_watchdog";
+        case WaveProfile::spin_affinity:return "spin_affinity";
+    }
+    return "invalid";
+}
+struct WaveStage {unsigned capture=0,render=0;WaveProfile profile=WaveProfile::hybrid;};
+inline bool decode_wave_stage(int stage,WaveStage& out){
+    out={};if(stage<0||stage>72)return false;
+    if(!stage)return true;
+    const int base=(stage-1)%24+1;
+    out.profile=static_cast<WaveProfile>((stage-1)/24);
+    const unsigned frames[]={240,96,48,24};
+    if(base<=4)out.capture=frames[base-1];
+    else if(base<=8)out.render=frames[base-5];
+    else{int pair=base-9;out.capture=frames[pair/4];out.render=frames[pair%4];}
+    return true;
+}
+inline int wave_stage_id(int base,WaveProfile profile){return base+24*static_cast<int>(profile);}
+inline double count_poll_interval(unsigned packet_bytes,unsigned byte_rate){
+    return packet_bytes&&byte_rate?std::min(.0005,double(packet_bytes)/byte_rate/4.0):0;
+}
+
 // From current packet (zero-based) to the next safely serviceable slot.
 // A missed packet is not recoverable by silently skipping indices.
 inline bool next_render_packet(uint32_t current,uint32_t committed,uint32_t& next){

@@ -97,6 +97,31 @@ int main() {
         pm::CursorProgress small{128,192000};
         for(unsigned i=0;i<=60000;i++)small.add((uint64_t(i)*16)%128,i/12000.0,i/12000.0+.000005);
         require(small.verified(5),"sub-ms ring with clean observations");
+        // Simulate one unknown interval in a 5 s capture. A discovery
+        // grade excludes the interval; full verification must remain false.
+        pm::CursorProgress segmented{1024,192000};
+        for(unsigned i=0;i<=10000;i++){
+            if(i>=4000&&i<4010)continue;
+            segmented.add((uint64_t(i)*96)%1024,i*.0005,i*.0005+.00001);
+        }
+        require(segmented.ambiguous==1&&!segmented.verified(5),"missing wrap never fully verified");
+        require(segmented.discovery_candidate(5)&&segmented.covered_ratio(5)>=.99,"bounded discovery-only gap");
+        require(!stuck.discovery_candidate(5),"stalled register never discovery candidate");
+        pm::CursorProgress sparse{1024,192000};
+        for(unsigned i=0;i<=10000;i++){
+            if(i%20>=10)continue;
+            sparse.add((uint64_t(i)*96)%1024,i*.0005,i*.0005+.00001);
+        }
+        require(!sparse.discovery_candidate(5),"sparse trace rejected");
+        require(pm::count_poll_interval(512,192000)==.0005,"baseline independent count cadence");
+        require(std::abs(pm::count_poll_interval(64,192000)-1.0/12000.0)<1e-9,"sub-ms count cadence");
+        pm::WaveStage stage{};
+        require(pm::decode_wave_stage(0,stage)&&stage.capture==0&&stage.render==0,"inventory stage");
+        require(pm::decode_wave_stage(pm::wave_stage_id(5,pm::WaveProfile::event_watchdog),stage)&&
+            stage.render==240&&stage.capture==0&&stage.profile==pm::WaveProfile::event_watchdog,"event profile render stage");
+        require(pm::decode_wave_stage(72,stage)&&stage.capture==24&&stage.render==24&&
+            stage.profile==pm::WaveProfile::spin_affinity,"smallest duplex spin profile");
+        require(!pm::decode_wave_stage(73,stage),"invalid stage rejected");
         uint32_t next=0;
         require(pm::next_render_packet(0,0,next)&&next==1,"prime only packet zero then run");
         require(pm::next_render_packet(0,1,next)&&next==1,"do not submit duplicate");
