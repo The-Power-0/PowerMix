@@ -22,12 +22,12 @@ void banner(){
     HANDLE h=GetStdHandle(STD_OUTPUT_HANDLE);CONSOLE_SCREEN_BUFFER_INFO c{};
     bool console=GetConsoleScreenBufferInfo(h,&c)!=0;
     if(console)SetConsoleTextAttribute(h,FOREGROUND_RED|FOREGROUND_INTENSITY);
-    std::cout<<"POWERMIX  |  NATIVE AUDIO LAB  v0.1.12\n";
+    std::cout<<"POWERMIX  |  NATIVE AUDIO LAB  v0.1.13\n";
     if(console)SetConsoleTextAttribute(h,c.wAttributes);
     std::cout<<"Measure first. Optimize second.\n\n";
 }
 void help(){
-    std::cout<<"PowerMix 0.1.12 - native Windows audio and LAN diagnostics\n"
+    std::cout<<"PowerMix 0.1.13 - native Windows audio and LAN diagnostics\n"
              <<"  PowerMix.exe                 Interactive diagnostic menu\n"
              <<"  PowerMix.exe --scan          Query all active audio endpoints (no streams)\n"
              <<"  PowerMix.exe --probe INDEX [SECONDS]  Run explicit four-mode audio benchmark\n"
@@ -41,6 +41,7 @@ void help(){
              <<"  PowerMix.exe --wavert MIC HEADPHONES [SECONDS] --run  Isolated active WaveRT lab\n"
              <<"  PowerMix.exe --schedule MIC HEADPHONES [SECONDS] [--experimental-clock]  Isolated scheduling lab\n"
              <<"  Interactive option 8: exclusive tuning, no virtual cable\n"
+             <<"  Interactive option 13: opt-in local acoustic chirp calibration\n"
              <<"  Interactive option 7: opt-in VB-Cable game bridge (audible)\n"
              <<"  PowerMix.exe --self-test      Portable logic smoke test\n"
              <<"  PowerMix.exe --help           Show commands\n"
@@ -87,7 +88,7 @@ void report(const std::string& kind,const std::string& data) {
     auto sub=std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count()%1000;
     std::ostringstream name;name<<"PowerMix-report-"<<kind<<"-"<<std::put_time(&utc,"%Y%m%dT%H%M%S")<<"-"<<sub<<"Z.json";
     std::ostringstream date;date<<std::put_time(&utc,"%Y-%m-%dT%H:%M:%SZ");
-    auto json=pretty("{\"version\":\"0.1.12\",\"kind\":"+pm::q(kind)+",\"utc\":"+pm::q(date.str())+",\"result\":"+data+"}");
+    auto json=pretty("{\"version\":\"0.1.13\",\"kind\":"+pm::q(kind)+",\"utc\":"+pm::q(date.str())+",\"result\":"+data+"}");
     std::cout<<json<<"\n";
     std::ofstream out(name.str(),std::ios::binary);
     if(!out)throw std::runtime_error("Unable to write report in current folder");
@@ -127,7 +128,7 @@ void advanced(const pm::Endpoint& mic,const pm::Endpoint& headphones,int seconds
 void menu() {
     for(;;) {
         std::cout<<"\n1  Scan audio devices\n2  Test a selected audio device\n3  Listen for LAN benchmark\n"
-                 <<"4  Send LAN benchmark\n5  Analyze stereo acoustic recording\n6  Advanced mic + headphones (exclusive and shared)\n7  Experimental VB-Cable game bridge + mic (optional)\n8  Exclusive latency tuning\n9  Low-level timer audio lab\n10 Kernel Streaming topology + WaveRT probe (recommended)\n11 Scheduling and driver clock lab\n12 Precision playback + mixed audio lab (experimental)\n0  Exit\n";
+                 <<"4  Send LAN benchmark\n5  Analyze stereo acoustic recording\n6  Advanced mic + headphones (exclusive and shared)\n7  Experimental VB-Cable game bridge + mic (optional)\n8  Exclusive latency tuning\n9  Low-level timer audio lab\n10 Kernel Streaming topology + WaveRT probe (recommended)\n11 Scheduling and driver clock lab\n12 Final audio validation lab (experimental)\n13 Local acoustic chirp calibration (optional, audible)\n0  Exit\n";
         try {
             auto choice=ask(L"Select: ");
             if(choice==L"0")return;
@@ -172,6 +173,13 @@ void menu() {
                     report("tuning",pm::tune_audio(mic,hp,sweep.empty()?3:bounded(sweep,2,10),
                         verify.empty()?30:bounded(verify,5,120),workers.empty()?1:bounded(workers,0,4)));
             }
+            else if(choice==L"13"){
+                auto eps=pm::endpoints();list_audio(eps);if(eps.empty())continue;
+                const auto& mic=select_endpoint(eps,L"Physical headset microphone number: ",true);
+                const auto& hp=select_endpoint(eps,L"Physical headphones number: ",false);
+                std::cout<<"Remove headphones from your ears; place the boom microphone next to an earcup. Lower volume, disable Windows Listen to this device. Close other audio apps. Five quiet synthetic chirps; no mic audio is played or saved.\n";
+                if(ask(L"Type CHIRP to proceed: ")==L"CHIRP")report("acoustic-calibration",pm::acoustic_supervised(mic,hp));
+            }
             else if(choice==L"9"||choice==L"10"||choice==L"11"||choice==L"12"){
                 auto eps=pm::endpoints();list_audio(eps);if(eps.empty())continue;
                 const auto& mic=select_endpoint(eps,L"Physical headset microphone number: ",true);
@@ -184,10 +192,10 @@ void menu() {
                         report("lowlevel",pm::lowlevel_audio(mic,hp,sweep.empty()?5:bounded(sweep,2,15),
                             verify.empty()?30:bounded(verify,5,120)));
                 }else if(choice==L"12"){
-                    auto seconds=ask(L"Seconds per active buffer test [5]: ");
+                    auto seconds=ask(L"Seconds for initial control [5]: ");
                     std::cout<<"Experimental native WaveRT RUN. Close CS2, Mumble and other audio apps. Lower headphone volume.\n"
                         <<"Validated driver-mapped position registers may be read. Capture PCM is never read or saved; playback is zero-filled.\n"
-                        <<"Short tests may use one logical CPU per stream for high-frequency polling. A driver fault could still affect Windows despite isolated workers.\n";
+                        <<"Final trials run 30 seconds idle and 45 seconds under bounded synthetic CPU pressure. Allow about four minutes. A driver fault could still affect Windows despite isolated workers.\n";
                     if(ask(L"Type RUN to proceed: ")==L"RUN")
                         report("wavert",pm::wavert_supervised(mic,hp,seconds.empty()?5:bounded(seconds,3,30)));
                 }else if(choice==L"11"){
@@ -261,7 +269,7 @@ int wmain(int argc,wchar_t** argv) {
             const pm::Endpoint* mic=nullptr;const pm::Endpoint* hp=nullptr;
             for(const auto& ep:eps){if(ep.id==argv[2]&&ep.capture)mic=&ep;if(ep.id==argv[3]&&!ep.capture)hp=&ep;}
             if(!mic||!hp)throw std::runtime_error("Selected endpoint no longer active");
-            auto json=cmd==L"--wavert-stage"?pm::wavert_stage(*mic,*hp,bounded(argv[4],3,30),bounded(argv[5],0,pm::max_wave_stage)):
+            auto json=cmd==L"--wavert-stage"?pm::wavert_stage(*mic,*hp,bounded(argv[4],3,60),bounded(argv[5],0,pm::max_wave_stage)):
                 pm::scheduling_stage(*mic,*hp,bounded(argv[4],5,120),bounded(argv[5],0,6));
             std::ofstream result(std::filesystem::path(argv[6]),std::ios::binary|std::ios::trunc);
             if(!result)throw std::runtime_error("Worker output unavailable");

@@ -2,7 +2,15 @@
 
 **Native Windows audio control and ultra-low-latency LAN voice — without additional hardware.**
 
-## v0.1.12 — Precision playback and mixed audio lab (experimental)
+## v0.1.13 — Final audio validation (experimental)
+
+The Lenovo v0.1.12 report showed functional 3 ms exclusive WASAPI capture with native cyclic playback, including a 20 second watchdog trial with no capture discontinuities. The 6 ms shadow target passed with yielding scheduling; a 4 ms target passed in one full-spin trial at nearly one core of CPU. Neither measures acoustic latency.
+
+**Option 12:** initial cyclic control (default 5 s); 30-second idle and 45-second normal-priority synthetic CPU pressure trials for mixed watchdog and precision render, and supported exclusive WASAPI duplex. Pressure uses up to four logical CPU workers, not actual CS2 or GPU load. Report functional/strict outcomes separately and the smallest common passing shadow target across idle and load, without live DMA writes. No repeated sub-ms capture sweep. Runs approximately four minutes. Close audio apps, select Realtek mic/headphones, type RUN. No restart required unless device access fails.
+
+**Option 13 (optional, audible):** remove headphones from ears, place selected boom mic next to earcup, set a low volume, disable Listen to this device, and type CHIRP. Five low-amplitude synthetic measurement chirps are rendered through supported exclusive WASAPI; microphone samples are analyzed in memory and discarded. Match quality, capture timestamps, discontinuities and submission-time uncertainty gate the results. The estimate is software submission to returned microphone sample timestamp, not true mouth-to-ear or LAN latency. May be inconclusive if the signal is too quiet or acoustically distorted. No new device, voice engine, or networking.
+
+## v0.1.12 — Precision playback and mixed audio lab (historical)
 
 Lenovo v0.1.11 measured 19,700 valid paired driver observations across three playback trials with exactly 1 ms play/write separation. All shadow queue targets failed continuous grading, and strict native duplex failed due to capture observation gaps. The 3 ms exclusive WASAPI capture / 5 ms exclusive render fallback was functional, but not strict.
 
@@ -269,6 +277,7 @@ The portable core tests also compile on Linux (the application requires Windows)
 | 0.1.0 | Latency Lab, device discovery, shared-mode tests, LAN diagnostics |
 | 0.1.1 | Advanced exclusive and paired tests, experimental VB-Cable bridge |
 | 0.1.2 | Fine exclusive-period tuning, clock progression and synthetic CPU verification |
+| 0.1.13 | Final idle/load validation, optional local chirp calibration |
 | 0.1.12 | Precision scheduling, corrected shadow model, WASAPI/native pairing |
 | 0.1.11 | Paired cyclic cursors, shadow lead targets, mixed duplex reliability |
 | 0.1.10 | Exact-size playback controls, cyclic allocation, PCM format sweep |

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.13 — Final audio validation
+
+- Focus Option 12 on 30-second idle and 45-second bounded synthetic CPU pressure trials for mixed watchdog, precision, and supported exclusive WASAPI duplex.
+- Report the smallest shared passing read-only queue target across idle/load, including 7/10/12 ms control targets; preserve functional and strict grades.
+- Add optional isolated local acoustic chirp calibration (submission to microphone timestamp), five quiet markers, ambiguity and discontinuity checks; no mic PCM saved or played.
+- No new voice transport/networking, live cyclic DMA writes, or game-audio routing.
+
 ## 0.1.12 — Precision playback and mixed audio lab
 
 - Compare watchdog, precision timer with bounded spin tail, and short full spin affinity render; measure actual interval and query distributions.

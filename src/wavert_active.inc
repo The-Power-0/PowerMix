@@ -3,6 +3,7 @@
 using RtClock=std::chrono::steady_clock;
 struct ActiveResult{
     bool functional=false,strict=false,started=false,discovery=false,safe=true;
+    unsigned best_shadow_ms=0,shadow_mask=0;
     RtClock::time_point start{},end{};
     std::string json;
 };
@@ -606,6 +607,7 @@ ActiveResult active_trial(const Filter& filter,const CandidatePin& p,unsigned re
             for(const auto& t:lead.targets){
                 if(!first_target)o<<",";first_target=false;
                 bool candidate=trace&&t.eligible==lead.valid&&!t.blocked&&!t.rebases&&!t.deadline_misses;
+                if(candidate){if(!result.best_shadow_ms)result.best_shadow_ms=t.ms;result.shadow_mask|=1u<<t.ms;}
                 o<<"{\"target_ms\":"<<t.ms<<",\"eligible_pairs\":"<<t.eligible<<",\"blocked_pairs\":"<<t.blocked
                  <<",\"modeled_reserved_boundary_misses\":"<<t.deadline_misses<<",\"shadow_rebases\":"<<t.rebases<<",\"shadow_gap_bytes\":"<<t.gap_bytes
                  <<",\"planned_bytes\":"<<t.planned_bytes<<",\"shadow_candidate\":"<<(candidate?"true":"false")<<"}";

@@ -4,6 +4,7 @@
 #include "latency_math.hpp"
 #include "ks_graph.hpp"
 #include "wavert_math.hpp"
+#include "calibration_math.hpp"
 #include <iostream>
 #include <random>
 int main() {
@@ -170,6 +171,20 @@ int main() {
         for(int id:{pm::wasapi_precision_stage,pm::wasapi_watchdog_stage,pm::wasapi_spin_stage})
             require(pm::decode_wave_stage(id,stage)&&stage.wasapi_capture&&stage.capture==144&&stage.render==480&&!stage.render_notify,"mixed WASAPI/native stage");
         require(pm::decode_wave_stage(pm::large_duplex_stage,stage)&&stage.capture==480&&!stage.wasapi_capture,"large native duplex");
+        require(pm::decode_wave_stage(pm::final_precision_load,stage)&&stage.stress&&stage.wasapi_capture&&!stage.wasapi_only&&stage.plain_render_profile==pm::WaveProfile::precision,"final precision load stage");
+        require(pm::decode_wave_stage(pm::final_wasapi_load,stage)&&stage.stress&&stage.wasapi_only&&!stage.lead_analysis,"supported API load stage");
+        require(pm::decode_wave_stage(pm::acoustic_stage,stage)&&stage.acoustic&&!stage.stress,"opt-in chirp stage");
+        auto chirp=pm::calibration_chirp();
+        require(chirp.size()==384&&std::all_of(chirp.begin(),chirp.end(),[](float x){return std::abs(x)<=.0151f;}),"quiet chirp bound");
+        std::vector<float> calibration(5000);
+        std::copy(chirp.begin(),chirp.end(),calibration.begin()+960);
+        auto match=pm::find_calibration_marker(calibration,chirp,0,3000,48000);
+        require(match.reliable&&match.offset==960,"exact synthetic calibration marker");
+        std::fill(calibration.begin(),calibration.end(),0);
+        require(!pm::find_calibration_marker(calibration,chirp,0,3000,48000).reliable,"silence never accepted");
+        std::copy(chirp.begin(),chirp.end(),calibration.begin()+960);
+        std::copy(chirp.begin(),chirp.end(),calibration.begin()+1920);
+        require(!pm::find_calibration_marker(calibration,chirp,0,3000,48000).reliable,"ambiguous marker rejected");
         require(!pm::decode_wave_stage(pm::max_wave_stage+1,stage),"invalid stage rejected");
         uint32_t next=0;
         require(pm::next_render_packet(0,0,next)&&next==1,"prime only packet zero then run");

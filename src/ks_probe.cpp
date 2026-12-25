@@ -4,6 +4,7 @@
 #include "wavert_math.hpp"
 #include <chrono>
 #include <thread>
+#include <atomic>
 #include <optional>
 #include <map>
 #include <iostream>
@@ -449,7 +450,24 @@ std::string allocation_trial(const Filter& filter,const CandidatePin& p,unsigned
 #include "wavert_active.inc"
 
 }
-static std::string ks_impl(const Endpoint& mic,const Endpoint& hp,bool allocate,int active_capture,int active_render,int seconds,bool& verified,bool& discovery,bool& safe,WaveProfile profile,unsigned render_bits=16,bool render_notify=true,bool lead_analysis=false,WaveProfile plain_render_profile=WaveProfile::event_watchdog,bool wasapi_capture=false){
+namespace {
+unsigned final_pressure_count(){return std::min(4u,std::max(1u,std::thread::hardware_concurrency()/2));}
+struct FinalPressure {
+    std::vector<std::jthread> threads;
+    static inline std::atomic<uint64_t> sink{0};
+    explicit FinalPressure(unsigned count){
+        for(unsigned i=0;i<count;i++)threads.emplace_back([i](std::stop_token stop){
+            uint64_t v=0x9e3779b97f4a7c15ULL+i;
+            while(!stop.stop_requested()){
+                for(unsigned j=0;j<8192;j++){v^=v<<13;v^=v>>7;v^=v<<17;}
+                sink.fetch_xor(v,std::memory_order_relaxed);
+            }
+        });
+    }
+    ~FinalPressure(){for(auto& t:threads)t.request_stop();threads.clear();}
+};
+}
+static std::string ks_impl(const Endpoint& mic,const Endpoint& hp,bool allocate,int active_capture,int active_render,int seconds,bool& verified,bool& discovery,bool& safe,WaveProfile profile,unsigned render_bits=16,bool render_notify=true,bool lead_analysis=false,WaveProfile plain_render_profile=WaveProfile::event_watchdog,bool wasapi_capture=false,bool stress=false,unsigned* shadow_best=nullptr,unsigned* shadow_mask=nullptr){
     if(!mic.capture||hp.capture)throw std::runtime_error("Select physical capture and render endpoints");
     auto mp=topology_paths(mic),rp=topology_paths(hp);
     auto fs=filters(mp.paths,rp.paths);
@@ -569,6 +587,9 @@ static std::string ks_impl(const Endpoint& mic,const Endpoint& hp,bool allocate,
     o<<"]";
     if(active_capture>0||active_render>0){
         ActiveResult m,r;
+        const unsigned pressure_workers=stress?final_pressure_count():0;
+        FinalPressure pressure(pressure_workers);
+        o<<",\"synthetic_cpu_workers\":"<<pressure_workers;
         DWORD_PTR process_mask=0,system_mask=0,first_cpu=0,second_cpu=0;
         if((profile==WaveProfile::spin_affinity||plain_render_profile!=WaveProfile::event_watchdog||wasapi_capture)&&GetProcessAffinityMask(GetCurrentProcess(),&process_mask,&system_mask)){
             for(unsigned i=0;i<sizeof(DWORD_PTR)*8;i++){
@@ -610,6 +631,8 @@ static std::string ks_impl(const Endpoint& mic,const Endpoint& hp,bool allocate,
         if(active_capture>0&&active_render<=0)verified=m.strict;
         discovery=(active_capture>0&&active_render<=0&&m.discovery)||verified||(wasapi_capture&&functional);
         safe=m.safe&&r.safe;
+        if(shadow_best)*shadow_best=r.best_shadow_ms;
+        if(shadow_mask)*shadow_mask=r.shadow_mask;
         o<<",\"active\":{\"capture\":"<<(m.json.empty()?"null":m.json)<<",\"render\":"<<(r.json.empty()?"null":r.json)
          <<",\"overlap_seconds\":"<<number(overlap)<<",\"functional\":"<<(functional?"true":"false")<<",\"strict\":"<<(strict?"true":"false")<<"}";
     }
@@ -624,19 +647,27 @@ std::string ks_inventory(const Endpoint& mic,const Endpoint& hp,bool allocate){
 }
 std::string wavert_stage(const Endpoint& mic,const Endpoint& hp,int seconds,int stage){
     WaveStage trial;
-    if(seconds<3||seconds>30||!decode_wave_stage(stage,trial))throw std::runtime_error("Invalid WaveRT diagnostic stage");
+    if(seconds<3||seconds>60||!decode_wave_stage(stage,trial)||(stage<final_precision_idle&&seconds>30))throw std::runtime_error("Invalid WaveRT diagnostic stage");
     bool verified=false,discovery=false,safe=true;
-    auto payload=ks_impl(mic,hp,stage==0,int(trial.capture),int(trial.render),seconds,verified,discovery,safe,trial.profile,trial.render_bits,trial.render_notify,trial.lead_analysis,trial.plain_render_profile,trial.wasapi_capture);
+    unsigned shadow_best=0,shadow_mask=0;
+    std::string payload;
+    if(trial.acoustic)return acoustic_calibration(mic,hp);
+    if(trial.wasapi_only){
+        auto result=final_wasapi_diagnostic(mic,hp,seconds,trial.stress?int(final_pressure_count()):0);
+        verified=result.strict;discovery=result.functional;safe=result.safe;payload=result.json;
+    }else payload=ks_impl(mic,hp,stage==0,int(trial.capture),int(trial.render),seconds,verified,discovery,safe,trial.profile,trial.render_bits,trial.render_notify,trial.lead_analysis,trial.plain_render_profile,trial.wasapi_capture,trial.stress,&shadow_best,&shadow_mask);
     return "{\"active_verified\":"+std::string(verified?"true":"false")+
         ",\"active_discovery_candidate\":"+(discovery?"true":"false")+
         ",\"active_safe_to_continue\":"+(safe?"true":"false")+
         ",\"stage\":"+std::to_string(stage)+",\"profile\":"+q(wave_profile_name(trial.profile))+
+        ",\"minimum_shadow_candidate_ms\":"+(shadow_best?std::to_string(shadow_best):"null")+
+        ",\"shadow_candidate_mask\":"+std::to_string(shadow_mask)+
         ",\"capture_backend\":"+q(trial.wasapi_capture?"wasapi_exclusive_event":"wavert_notification")+
         ",\"plain_render_profile\":"+q(wave_profile_name(trial.plain_render_profile))+
         ",\"capture_requested_frames\":"+std::to_string(trial.capture)+
         ",\"render_requested_frames\":"+std::to_string(trial.render)+
         ",\"render_container_bits\":"+(trial.render?std::to_string(trial.render_bits):"null")+
-        ",\"render_buffer_interface\":"+(trial.render?q(trial.render_notify?"notification":"plain_cyclic"):"null")+
+        ",\"render_buffer_interface\":"+(trial.wasapi_only?q("wasapi_exclusive_event"):trial.render?q(trial.render_notify?"notification":"plain_cyclic"):"null")+
         ",\"diagnostics\":"+payload+"}";
 }
 }

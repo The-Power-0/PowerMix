@@ -104,7 +104,7 @@ struct LeadTarget {
 struct CyclicLeadPlanner {
     uint64_t ring,rate,align;
     CursorProgress play,write;
-    std::array<LeadTarget,7> targets{{{1},{2},{3},{4},{5},{6},{8}}};
+    std::array<LeadTarget,10> targets{{{1},{2},{3},{4},{5},{6},{7},{8},{10},{12}}};
     uint64_t valid=0,rejected=0,query_errors=0;
     double previous_begin=0;
     bool seen=false;
@@ -171,12 +171,13 @@ struct WaveStage {
     bool lead_analysis=false;
     WaveProfile plain_render_profile=WaveProfile::event_watchdog;
     bool wasapi_capture=false;
+    bool stress=false,wasapi_only=false,acoustic=false;
 };
 // Keep the original stage IDs intact. Architecture stages add exact frame
 // requests, 16-bit or 24-valid-in-32 PCM, plain cyclic controls and duplex.
 inline constexpr unsigned arch_render_frames[]={480,256,192,96,64,32};
 inline constexpr unsigned capture_sweep_frames[]={240,96,48,24};
-inline constexpr int arch_render_start=73,plain_render_start=97,arch_duplex_start=99,plain_lead_stage=195,mixed_duplex_start=196,precision_lead_stage=204,spin_lead_stage=205,wasapi_precision_stage=206,wasapi_watchdog_stage=207,wasapi_spin_stage=208,large_capture_stage=209,large_duplex_stage=210,max_wave_stage=210;
+inline constexpr int arch_render_start=73,plain_render_start=97,arch_duplex_start=99,plain_lead_stage=195,mixed_duplex_start=196,precision_lead_stage=204,spin_lead_stage=205,wasapi_precision_stage=206,wasapi_watchdog_stage=207,wasapi_spin_stage=208,large_capture_stage=209,large_duplex_stage=210,final_precision_idle=211,final_watchdog_idle=212,final_precision_load=213,final_watchdog_load=214,final_wasapi_idle=215,final_wasapi_load=216,acoustic_stage=217,max_wave_stage=217;
 inline int aligned_render_stage(int format,int size,bool spin=false){
     return arch_render_start+(format*6+size)*2+int(spin);
 }
@@ -205,6 +206,15 @@ inline bool decode_wave_stage(int stage,WaveStage& out){
     if(stage<arch_duplex_start){
         out.render=480;out.render_bits=stage==plain_render_start?16u:32u;out.render_notify=false;
         out.profile=WaveProfile::event_watchdog;return true;
+    }
+    if(stage>=final_precision_idle){
+        if(stage==acoustic_stage){out.acoustic=true;return true;}
+        out.stress=stage==final_precision_load||stage==final_watchdog_load||stage==final_wasapi_load;
+        out.wasapi_only=stage==final_wasapi_idle||stage==final_wasapi_load;
+        out.wasapi_capture=true;out.capture=144;out.render=480;
+        out.render_notify=false;out.lead_analysis=!out.wasapi_only;
+        out.plain_render_profile=(stage==final_precision_idle||stage==final_precision_load)?WaveProfile::precision:WaveProfile::event_watchdog;
+        return true;
     }
     if(stage>=precision_lead_stage){
         if(stage==large_capture_stage){out.capture=480;return true;}

@@ -152,132 +152,71 @@ inline std::string wavert_supervised(const Endpoint& mic,const Endpoint& hp,int 
         return end!=std::string::npos&&r.json.substr(0,end).ends_with(",\"active_safe_to_continue\":true");
     };
     int best_capture=-1,best_capture_exploratory=-1;
-    bool unsafe=false,plain_verified=false,lead_verified=false,precision_verified=false,spin_verified=false,large_verified=false;
-    bool cap_verified[4]={};
-    WaveProfile cap_profiles[4]={};
-    WaveProfile capture_profile=WaveProfile::hybrid;
-    const char* sizes[]={"5ms","2ms","1ms","0.5ms"};
+    bool unsafe=false;
     auto run_safe=[&](const std::string& label,int id,int duration){
         auto r=run(label,id,duration);
         if(!safe_to_continue(r))unsafe=true;
         return r;
     };
-    auto trial=[&](const std::string& label,int base,WaveProfile profile,int duration){
-        return run_safe(label+"_"+wave_profile_name(profile),wave_stage_id(base,profile),duration);
+    auto functional=[&](const schedule_detail::ChildResult& r){return pass(r)||exploratory(r);};
+    auto shadow=[](const schedule_detail::ChildResult& r){
+        const std::string key="\"shadow_candidate_mask\":";
+        auto at=r.json.find(key);
+        if(!r.ok||at==std::string::npos)return 0;
+        at+=key.size();
+        if(at>=r.json.size()||r.json[at]<'0'||r.json[at]>'9')return 0;
+        int value=0;
+        for(;at<r.json.size()&&r.json[at]>='0'&&r.json[at]<='9';at++){
+            value=value*10+(r.json[at]-'0');if(value>8191)return 0;
+        }
+        return value;
     };
-    // Reproduce the verified PCM16 traditional cyclic render and compare
-    // read-only paired driver queries against the control without extra IOCTLs.
-    auto plain=run_safe("render_plain_cyclic_control_pcm16",plain_render_stage(0),seconds);
-    plain_verified=pass(plain)&&!unsafe;
-    if(!unsafe){
-        auto lead=run_safe("render_plain_cyclic_shadow_lead_pcm16",plain_lead_stage,std::max(10,seconds));
-        lead_verified=pass(lead)&&!unsafe;
+    auto control=run_safe("native_cyclic_control",plain_render_stage(0),seconds);
+    const bool native=pass(control)&&!unsafe;
+    struct FinalGrade{bool functional=false,strict=false;int shadow_ms=0;};
+    auto grade=[&](const char* label,int stage,int duration){
+        FinalGrade g;if(unsafe)return g;
+        auto r=run_safe(label,stage,duration);
+        g.functional=functional(r)&&!unsafe;g.strict=pass(r)&&!unsafe;
+        if(g.functional)g.shadow_ms=shadow(r);
+        return g;
+    };
+    FinalGrade watchdog_idle,precision_idle,watchdog_load,precision_load;
+    if(native&&!unsafe){
+        watchdog_idle=grade("mixed_watchdog_idle",final_watchdog_idle,30);
+        precision_idle=grade("mixed_precision_idle",final_precision_idle,30);
+        watchdog_load=grade("mixed_watchdog_cpu_pressure",final_watchdog_load,45);
+        precision_load=grade("mixed_precision_cpu_pressure",final_precision_load,45);
     }
-    if(plain_verified&&!unsafe){
-        auto r=run_safe("render_precision_shadow_lead_pcm16",precision_lead_stage,std::max(10,seconds));
-        precision_verified=pass(r)&&!unsafe;
-        if(!unsafe){
-            r=run_safe("render_spin_shadow_lead_pcm16",spin_lead_stage,10);
-            spin_verified=pass(r)&&!unsafe;
-        }
-    }
-    bool mixed_strict=false,mixed_functional=false,mixed_long_functional=false;
-    if(plain_verified&&!unsafe){
-        auto r=run_safe("wasapi_capture_native_render_precision",wasapi_precision_stage,10);
-        mixed_strict=pass(r)&&!unsafe;
-        mixed_functional=(pass(r)||exploratory(r))&&!unsafe;
-        if(!unsafe){
-            auto lr=run_safe("wasapi_capture_native_render_watchdog_reliability",wasapi_watchdog_stage,std::max(20,seconds));
-            mixed_long_functional=(pass(lr)||exploratory(lr))&&!unsafe;
-            mixed_strict=mixed_strict||(pass(lr)&&!unsafe);
-        }
-        if(spin_verified&&!unsafe){
-            auto sr=run_safe("wasapi_capture_native_render_spin_control",wasapi_spin_stage,10);
-            mixed_functional=mixed_functional||((pass(sr)||exploratory(sr))&&!unsafe);
-            mixed_strict=mixed_strict||(pass(sr)&&!unsafe);
-        }
-    }
-    for(int i=0;i<4&&!unsafe;i++){
-        auto label=std::string("capture_")+sizes[i];
-        auto r=trial(label,1+i,capture_profile,seconds);
-        bool candidate=exploratory(r);
-        WaveProfile candidate_profile=capture_profile;
-        if(!pass(r)&&!unsafe){
-            auto alternate=capture_profile==WaveProfile::spin_affinity?WaveProfile::hybrid:WaveProfile::spin_affinity;
-            r=trial(label+"_retry",1+i,alternate,seconds);
-            if(pass(r))capture_profile=alternate;
-            else if(exploratory(r)){candidate=true;candidate_profile=alternate;}
-        }
-        if(unsafe)break;
-        if(pass(r)){
-            best_capture=i;cap_verified[i]=true;cap_profiles[i]=capture_profile;
-            best_capture_exploratory=i;
-        }else if(candidate){
-            // At least 99% observed-time coverage, nominal segment progress
-            // and DMA event rate. No missing-lap inference; discovery only.
-            best_capture_exploratory=i;capture_profile=candidate_profile;
-        }else break;
-    }
-    bool direct_pair=false,long_pair=false,large_duplex_verified=false;
-    int pair_capture=-1;
-    if(best_capture>=0&&plain_verified&&!unsafe){
-        // Only strictly verified capture sizes are retried. Render always
-        // uses a yielding watchdog; spin is bounded to ten-second capture.
-        for(int cap=best_capture;cap>=0&&!unsafe&&!direct_pair;--cap){
-            if(!cap_verified[cap])continue;
-            const bool spin=cap_profiles[cap]==WaveProfile::spin_affinity;
-            auto pair=[&](bool use_spin){
-                return run_safe(std::string("duplex_plain_cyclic_")+sizes[cap]+
-                    (use_spin?"_capture_spin":"_capture_hybrid"),
-                    mixed_duplex_stage(cap,use_spin),10);
-            };
-            auto r=pair(spin);
-            if(!pass(r)&&!unsafe)r=pair(!spin);
-            if(pass(r)&&!unsafe){direct_pair=true;pair_capture=cap;}
-        }
-        // A separate longer low-CPU check never extrapolates a spin pass.
-        if(direct_pair&&!unsafe){
-            auto r=run_safe(std::string("duplex_plain_cyclic_reliability_")+sizes[pair_capture]+"_capture_hybrid",
-                mixed_duplex_stage(pair_capture,false),std::max(20,seconds));
-            long_pair=pass(r)&&!unsafe;
-        }
-    }
-    if(!direct_pair&&plain_verified&&!unsafe){
-        auto r=run_safe("capture_larger_ring_control",large_capture_stage,seconds);
-        large_verified=pass(r)&&!unsafe;
-        if(large_verified&&!unsafe){
-            auto lr=run_safe("native_duplex_larger_ring_precision_reliability",large_duplex_stage,std::max(20,seconds));
-            large_duplex_verified=pass(lr)&&!unsafe;
-        }
-    }
-    bool fallback=!direct_pair&&!large_duplex_verified&&!mixed_long_functional;
-    if(fallback&&!unsafe)run("wasapi_exclusive_high_mmcss_fallback",1,std::max(10,seconds),L"--schedule-stage");
-    const int frames[]={240,96,48,24};
-    o<<"],\"best_capture_requested_frames\":"<<(best_capture<0?"null":std::to_string(frames[best_capture]))
-      <<",\"best_capture_exploratory_requested_frames\":"<<(best_capture_exploratory<0?"null":std::to_string(frames[best_capture_exploratory]))
-      <<",\"best_render_requested_frames\":null"
-      <<",\"best_render_container_bits\":"<<(plain_verified?"16":"null")
-      <<",\"plain_cyclic_pcm16_control_verified\":"<<(plain_verified?"true":"false")
-      <<",\"plain_cyclic_pcm24in32_control_verified\":null"
-      <<",\"plain_cyclic_lead_stream_verified\":"<<(lead_verified?"true":"false")
-      <<",\"precision_render_stream_verified\":"<<(precision_verified?"true":"false")
-      <<",\"spin_render_stream_verified\":"<<(spin_verified?"true":"false")
-      <<",\"wasapi_native_short_functional\":"<<(mixed_functional?"true":"false")
-      <<",\"wasapi_native_strict_any\":"<<(mixed_strict?"true":"false")
-      <<",\"wasapi_native_long_watchdog_functional\":"<<(mixed_long_functional?"true":"false")
-      <<",\"larger_capture_control_verified\":"<<(large_verified?"true":"false")
-      <<",\"larger_native_duplex_verified\":"<<(large_duplex_verified?"true":"false")
-      <<",\"best_plain_render_requested_frames\":"<<(plain_verified?"480":"null")
-      <<",\"verified_duplex_longer_low_cpu_profile\":"<<(long_pair?"true":"false")
-      <<",\"verified_duplex\":"<<(direct_pair?"true":"false")
-      <<",\"duplex_capture_requested_frames\":"<<(pair_capture<0?"null":std::to_string(frames[pair_capture]))
-      <<",\"duplex_render_requested_frames\":"<<(direct_pair?"480":"null")
-      <<",\"duplex_render_buffer_interface\":"<<(direct_pair?q("plain_cyclic"):"null")
-      <<",\"stopped_allocation_sweep_skipped\":true"
+    auto wi=grade("wasapi_exclusive_duplex_idle",final_wasapi_idle,30);
+    auto wl=grade("wasapi_exclusive_duplex_cpu_pressure",final_wasapi_load,45);
+    auto combined=[](const FinalGrade& a,const FinalGrade& b){
+        if(!a.functional||!b.functional)return 0;
+        auto common=a.shadow_ms&b.shadow_ms;
+        for(int ms=1;ms<=12;ms++)if(common&(1<<ms))return ms;
+        return 0;
+    };
+    int watchdog=combined(watchdog_idle,watchdog_load),precision=combined(precision_idle,precision_load);
+    auto num=[](int v){return v?std::to_string(v):"null";};
+    o<<"],\"final_validation\":true,\"native_cyclic_control_verified\":"<<(native?"true":"false")
+      <<",\"mixed_watchdog_idle_functional\":"<<(watchdog_idle.functional?"true":"false")
+      <<",\"mixed_watchdog_load_functional\":"<<(watchdog_load.functional?"true":"false")
+      <<",\"mixed_precision_idle_functional\":"<<(precision_idle.functional?"true":"false")
+      <<",\"mixed_precision_load_functional\":"<<(precision_load.functional?"true":"false")
+      <<",\"mixed_watchdog_minimum_shadow_both_ms\":"<<num(watchdog)
+      <<",\"mixed_precision_minimum_shadow_both_ms\":"<<num(precision)
+      <<",\"supported_wasapi_idle_functional\":"<<(wi.functional?"true":"false")
+      <<",\"supported_wasapi_load_functional\":"<<(wl.functional?"true":"false")
+      <<",\"supported_wasapi_idle_strict\":"<<(wi.strict?"true":"false")
+      <<",\"supported_wasapi_load_strict\":"<<(wl.strict?"true":"false")
       <<",\"direct_trials_stopped_for_safety\":"<<(unsafe?"true":"false")
-      <<",\"wasapi_fallback_attempted\":"<<(fallback&&!unsafe?"true":"false")
-      <<",\"note\":\"Diagnostic only: validated read-only position register or IOCTL, capture packet metadata and silent render, no recorded/monitored voice or game audio. Mixed WASAPI capture discards all PCM; its functional and strict outcomes are distinct from native duplex. Plain PCM16 cyclic playback seeds mixed duplex only after a verified control, with notification capture from a strictly verified size. Paired driver cursors and shadow targets are separate from stream progression; no live PCM writes. Longer hybrid test is separately graded. Buffer duration is not acoustic latency. No new driver or system configuration changes.\"}";
+      <<",\"note\":\"Final validation: fixed 30 second idle and 45 second synthetic CPU pressure trials. Shadow targets are not live DMA writes or acoustic latency. No voice engine or networking. Synthetic arithmetic pressure is not a CS2 benchmark.\"}";
     return o.str();
+}
+
+inline std::string acoustic_supervised(const Endpoint& mic,const Endpoint& hp){
+    auto r=schedule_detail::child(mic,hp,8,acoustic_stage,L"--wavert-stage");
+    return "{\"worker_completed\":"+std::string(r.ok?"true":"false")+",\"calibration\":"+r.json+"}";
 }
 
 }

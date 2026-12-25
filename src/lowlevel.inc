@@ -250,6 +250,103 @@ MixedCaptureResult wasapi_capture_diagnostic(const Endpoint& mic,int seconds,uin
     }
     return result;
 }
+MixedCaptureResult final_wasapi_diagnostic(const Endpoint& mic,const Endpoint& hp,int seconds,int workers){
+    MixedCaptureResult result;
+    try{
+        // Caller owns COM. One event service thread, fully supported APIs.
+        auto mc=survey(mic),rc=survey(hp);
+        auto mf=best_low_format(mc,true,48000),rf=best_low_format(rc,false,48000);
+        auto m=open_exclusive(mic,mf,std::max<REFERENCE_TIME>(mc.minimum,30000),false);
+        auto r=open_exclusive(hp,rf,std::max<REFERENCE_TIME>(rc.minimum,50000),true);
+        auto trial=tune_run(m.get(),r.get(),seconds,workers,{true,false,true});
+        result.start=trial.start;result.end=trial.end;result.functional=trial.functional&&trial.clocks_verified;
+        result.strict=trial.strict&&trial.clocks_verified;
+        result.json="{\"capture_stream\":"+m->info()+",\"render_stream\":"+r->info()+",\"run\":"+trial.json+"}";
+    }catch(const std::exception& e){result.safe=false;result.json="{\"error\":"+q(e.what())+"}";}
+    return result;
+}
+std::string acoustic_calibration(const Endpoint& mic,const Endpoint& hp){
+    try{
+        auto mc=survey(mic),rc=survey(hp);
+        auto mf=best_low_format(mc,true,48000),rf=best_low_format(rc,false,48000);
+        if(!bridge_format(mf.get())||!bridge_format(rf.get())||mf.get()->nSamplesPerSec!=48000||rf.get()->nSamplesPerSec!=48000)
+            throw std::runtime_error("Calibration requires 48 kHz stereo PCM/float endpoints");
+        auto m=open_exclusive(mic,mf,std::max<REFERENCE_TIME>(mc.minimum,30000),false);
+        auto r=open_exclusive(hp,rf,std::max<REFERENCE_TIME>(rc.minimum,50000),true);
+        const auto marker=calibration_chirp();
+        std::vector<float> samples;samples.reserve(48000*6);
+        std::vector<uint64_t> timestamps;timestamps.reserve(48000*6);
+        std::vector<uint64_t> submitted;submitted.reserve(5);
+        std::vector<double> submission_query_ms;submission_query_ms.reserve(5);
+        unsigned errors=0,discontinuities=0;size_t marker_pos=marker.size();
+        uint64_t previous_device_end=0;bool have_device=false;
+        Mmcss priority;
+        HANDLE handles[]={m->event.h,r->event.h};
+        m->start();r->start();auto start=Clock::now();
+        auto next_marker=start+std::chrono::milliseconds(600);
+        while(Clock::now()-start<std::chrono::seconds(5)){
+            auto wait=WaitForMultipleObjects(2,handles,FALSE,50);
+            if(wait==WAIT_TIMEOUT){++errors;continue;}
+            if(wait==WAIT_OBJECT_0){
+                BYTE* data=nullptr;UINT32 n=0;DWORD flags=0;UINT64 pos=0,ts=0;
+                auto hr=m->capture->GetBuffer(&data,&n,&flags,&pos,&ts);
+                if(hr==AUDCLNT_S_BUFFER_EMPTY)continue;
+                check(hr,"Calibration capture");
+                if(!ts||(flags&AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR))++errors;
+                if(have_device&&(pos!=previous_device_end||(flags&AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY)))++discontinuities;
+                previous_device_end=pos+n;have_device=true;
+                if(n>samples.capacity()-samples.size()){m->capture->ReleaseBuffer(n);throw std::runtime_error("Calibration capture limit");}
+                for(UINT32 i=0;i<n;i++){
+                    float a=0;
+                    if(data&&!(flags&AUDCLNT_BUFFERFLAGS_SILENT)){
+                        auto p=data+size_t(i)*m->fmt()->nBlockAlign;
+                        // Use channel 0 consistently; do not mix phase-inverted channels.
+                        a=decode(p,m->fmt());
+                    }
+                    samples.push_back(a);timestamps.push_back(ts+uint64_t(i)*10000000/48000);
+                }
+                check(m->capture->ReleaseBuffer(n),"Calibration release capture");
+            }else if(wait==WAIT_OBJECT_0+1){
+                bool new_marker=submitted.size()<5&&marker_pos==marker.size()&&Clock::now()>=next_marker;
+                if(new_marker)marker_pos=0;
+                BYTE* b=nullptr;check(r->render->GetBuffer(r->frames,&b),"Calibration render");
+                for(UINT32 i=0;i<r->frames;i++){
+                    const float value=marker_pos<marker.size()?marker[marker_pos++]:0;
+                    auto p=b+size_t(i)*r->fmt()->nBlockAlign;
+                    encode(p,r->fmt(),value);encode(p+r->fmt()->wBitsPerSample/8,r->fmt(),value);
+                }
+                auto before=qpc_100ns();check(r->render->ReleaseBuffer(r->frames,0),"Calibration release render");auto after=qpc_100ns();
+                if(new_marker){submitted.push_back(before+(after-before)/2);submission_query_ms.push_back(double(after-before)/10000);next_marker=Clock::now()+std::chrono::milliseconds(700);}
+            }else throw std::runtime_error("Calibration audio wait failed");
+        }
+        r->stop();m->stop();
+        bool clocks_ok=!errors&&!discontinuities&&std::is_sorted(timestamps.begin(),timestamps.end());
+        std::vector<double> delays;
+        std::ostringstream o;o<<"{\"capture_stream\":"<<m->info()<<",\"render_stream\":"<<r->info()
+          <<",\"capture_timestamp_errors_or_waits\":"<<errors<<",\"capture_discontinuities\":"<<discontinuities
+          <<",\"markers_submitted\":"<<submitted.size()<<",\"markers\":[";
+        bool first=true;
+        for(size_t i=0;i<submitted.size();i++){
+            auto t=submitted[i];MarkerMatch match;
+            if(clocks_ok&&!timestamps.empty()){
+                size_t a=std::lower_bound(timestamps.begin(),timestamps.end(),t)-timestamps.begin();
+                size_t b=std::lower_bound(timestamps.begin(),timestamps.end(),t+2000000)-timestamps.begin();
+                match=find_calibration_marker(samples,marker,a,b,48000);
+            }
+            bool valid=clocks_ok&&match.reliable&&submission_query_ms[i]<1&&match.offset<timestamps.size();
+            double delay=valid?double(timestamps[match.offset]-t)/10000:std::numeric_limits<double>::quiet_NaN();
+            if(valid)delays.push_back(delay);
+            if(!first)o<<",";first=false;
+            o<<"{\"reliable\":"<<(valid?"true":"false")<<",\"correlation\":"<<number(match.score)
+             <<",\"runner_up\":"<<number(match.runner_up)<<",\"submission_query_ms\":"<<number(submission_query_ms[i])
+             <<",\"submission_to_mic_timestamp_ms\":"<<number(delay)<<"}";
+        }
+        o<<"],\"valid_markers\":"<<delays.size()<<",\"reliable_candidate\":"<<(delays.size()>=3?"true":"false")
+          <<",\"p50_ms\":"<<number(percentile(delays,.5))<<",\"p95_ms\":"<<number(percentile(delays,.95))
+          <<",\"note\":\"Local synthetic chirps only; capture PCM in memory only and discarded. Uses software render submission and microphone packet timestamps, not mouth-to-ear or LAN latency. Place mic next to earcup, keep volume low.\"}";
+        return o.str();
+    }catch(const std::exception& e){return "{\"error\":"+q(e.what())+"}";}
+}
 std::string lowlevel_audio(const Endpoint& mic,const Endpoint& hp,int sweep_seconds,int verify_seconds){
     if(!mic.capture||hp.capture)throw std::runtime_error("Select physical capture and render endpoints");
     if(sweep_seconds<2||sweep_seconds>15||verify_seconds<5||verify_seconds>120)throw std::runtime_error("Invalid low-level durations");
