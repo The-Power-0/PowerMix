@@ -411,7 +411,6 @@ std::string bridge_audio(const Endpoint& cable,const Endpoint& out,const Endpoin
         <<"Keep listening volume low; no microphone is monitored. Ctrl+C stops the application.\n"<<std::flush;
     try{auto run=run_streams(input.get(),dest.get(),source.get(),seconds,gain_percent);o<<",\"run\":"<<run;}
     catch(const std::exception& e){o<<",\"error\":"<<q(e.what());}
-    o<<",\"note\":\"Bounded game FIFO only; no network voice, no resampling, no acoustic latency measurement.\"
-      <<"}";return o.str();
+    o<<",\"note\":"<<q("Bounded game FIFO only; no network voice, no resampling, no acoustic latency measurement.")<<"}";return o.str();
 }
 }
