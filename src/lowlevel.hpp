@@ -2,5 +2,6 @@
 #include "audio.hpp"
 namespace pm {
 std::string lowlevel_audio(const Endpoint& mic,const Endpoint& headphones,int sweep_seconds,int verify_seconds);
+std::string scheduling_audio(const Endpoint& mic,const Endpoint& headphones,int seconds);
 std::string ks_inventory(const Endpoint& mic,const Endpoint& headphones,bool allocate);
 }

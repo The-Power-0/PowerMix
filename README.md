@@ -2,7 +2,30 @@
 
 **Native Windows audio control and ultra-low-latency LAN voice — without additional hardware.**
 
-## v0.1.3 — Low-Level Audio Lab (recommended)
+## v0.1.4 — Native Audio Lab (recommended)
+
+The Lenovo 0.1.3 test confirmed 3 ms event-driven microphone capture, 5 ms isolated event-driven PCM playback, and functional 6 ms timer-driven playback queueing in duplex. No strict duplex candidate passed. Direct KS allocation was skipped because the endpoint topology path did not exactly match an enumerated filter. This update resolves those paths using documented Windows interface aliases and directional topology/physical connections.
+
+### Test 1 — Option 10: Kernel Streaming topology and WaveRT
+
+Close CS2, Mumble and other audio apps. Plug in the EPOS H3, launch PowerMix, choose **10**, select the physical Realtek Microphone and then Headphones, and enter **ALLOCATE**. Enter alone performs read-only topology discovery.
+
+- Enumerates KS graph connections and physical connections. Resolves endpoint connector identities via SetupAPI aliases and walks signal flow from the capture connector or backwards from the render connector. Report uses filter/pin numbers only, not device paths.
+- Only one resolved anchor and one reachable eligible host pin are permitted. A busy, non-looped, unavailable, or ambiguous pin is skipped; friendly names are never used as matching evidence.
+- Attempts **0.5, 1, 1.5, 2, 2.5, 3, 4, 5 and 10 ms** allocations using the 48 kHz stereo formats validated on Lenovo (24 valid bits in 32-bit capture and 16-bit render); both plain and two-notification buffer requests use fresh stopped pins. The driver may reject or round requests. No streaming, register dereferencing, audio sample access or driver installation.
+- Reports hardware FIFO, chipset/codec delay and position register mapping metadata when exposed. These are reported properties, not acoustic latency. A mapped buffer does not prove that RUN works.
+
+Send **PowerMix-report-ks-*.json**. Command-line equivalent: `PowerMix.exe --ks-scan MIC_INDEX HEADPHONE_INDEX --allocate`.
+
+### Test 2 — Option 11: Scheduling and device clock
+
+Choose **11** and select the same endpoints. Use **20 seconds** per profile, type YES. The test first runs a short shared-mode IAudioClock2 hardware-device-position survey (raw where available), then runs the 3 ms capture / 5 ms playback exclusive event-driven targets (or the device's higher reported minimum) with five profiles: normal Pro Audio MMCSS; high MMCSS; high with distinct allowed logical CPU affinity; high with hybrid clock polling; and high with both affinity and polling. Separate capture/render threads are used throughout. The 1 ms hybrid waits sample the stream clock between events; actual audio I/O remains event-driven. Hardware position is sampled in shared mode only and cannot establish exclusive hardware DMA cadence. Affinity is temporary and uses logical CPUs, not a P-core classification. No real-time process priority or permanent settings are applied.
+
+Send **PowerMix-report-schedule-*.json**. Command-line equivalent: `PowerMix.exe --schedule MIC_INDEX HEADPHONE_INDEX [SECONDS]`.
+
+No live microphone monitoring, PC-to-PC voice, virtual audio cable requirement, game audio routing or physical acoustic latency measurement. Direct KS RUN and mapped-buffer audio transport remain gated on the topology/allocation results.
+
+## v0.1.3 — Low-Level Audio Lab (historical)
 
 0.1.2 found a functional 3 ms capture / 5 ms render candidate, but no strict long-test pair; 5 ms playback was less reliable with explicit zero PCM than with the silent flag. This release investigates alternatives instead of assuming the 8 ms combined nominal periods are real-world latency.
 
@@ -144,6 +167,7 @@ The portable core tests also compile on Linux (the application requires Windows)
 | 0.1.0 | Latency Lab, device discovery, shared-mode tests, LAN diagnostics |
 | 0.1.1 | Advanced exclusive and paired tests, experimental VB-Cable bridge |
 | 0.1.2 | Fine exclusive-period tuning, clock progression and synthetic CPU verification |
+| 0.1.4 | Directional KS topology mapping, sub-ms WaveRT allocation, device clock and scheduling lab |
 | 0.1.3 | Timer-driven exclusive partial writes, KS/WaveRT stopped-pin capability probes |
 | 0.2.0 | Direct peer-to-peer PCM voice, secure transport, shared playback |
 | 0.3.0 | Adaptive buffering, packet loss handling, clock drift correction |

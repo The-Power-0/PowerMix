@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.4 — Native Audio Lab
+
+- Resolve selected endpoints through SetupAPI interface aliases, connector pin IDs, KS topology and physical connection traversal; reject ambiguous or unavailable pins.
+- Fine stopped-pin WaveRT buffer sweep from 0.5 to 10 ms, including notification-buffer allocation and hardware latency/register metadata.
+- Option 11: shared-mode IAudioClock2 device-position survey and paired dedicated-worker exclusive MMCSS high, logical CPU affinity, and hybrid event/clock-polling profiles.
+- Report position step sizes, timing, progress and scheduling metrics. No direct KS RUN, audio sample access, permanent settings, or additional driver.
+
 ## 0.1.3 — Low-Level Audio Lab
 
 - Timer-driven exclusive WASAPI with target-padding partial writes and one-shot waitable timers.

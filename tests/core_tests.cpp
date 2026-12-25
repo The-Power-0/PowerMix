@@ -2,6 +2,7 @@
 #include "bridge.hpp"
 #include "tuning.hpp"
 #include "latency_math.hpp"
+#include "ks_graph.hpp"
 #include <iostream>
 #include <random>
 int main() {
@@ -46,6 +47,16 @@ int main() {
         require(pm::queue_write_frames(240,241,144)==0,"invalid padding");
         require(pm::duration_frames(2.5,48000)==120,"target frame conversion");
         require(pm::realtime_progress(.9996)&&!pm::realtime_progress(.9632),"one-percent clock progression");
+        pm::KsGraph graph;
+        pm::KsVertex mic{0,0,true},node{0,0,false},bridge{0,1,true},wave{1,0,true},host{1,1,true},unrelated{2,1,true};
+        pm::ks_edge(graph,mic,node);pm::ks_edge(graph,node,bridge);pm::ks_edge(graph,bridge,wave);pm::ks_edge(graph,wave,host);
+        auto capture=pm::ks_reachable(graph,{mic},false);
+        require(capture.contains(host)&&!capture.contains(unrelated),"directed KS capture path");
+        require(pm::ks_reachable(graph,{host},true).contains(mic),"reverse KS render path");
+        require(!pm::ks_reachable(graph,{host},false).contains(mic),"no reverse direction guessing");
+        pm::ks_edge(graph,wave,unrelated);
+        require(pm::ks_reachable(graph,{mic},false).contains(unrelated),"branch retained for ambiguity detection");
+        require(pm::ks_probe_frames()==std::vector<unsigned>{24,48,72,96,120,144,192,240,480},"half-ms to ten-ms probe sweep");
         std::cout<<"Core tests passed\n"; return 0;
     } catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

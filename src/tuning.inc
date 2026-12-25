@@ -6,6 +6,9 @@ struct ProgressClock {
     UINT64 frequency=0,first_position=0,last_position=0;
     UINT64 first_qpc=0,last_qpc=0;
     unsigned samples=0,failures=0,regressions=0;
+    unsigned unchanged=0;
+    std::vector<double> position_steps_ms,change_intervals_ms;
+    UINT64 last_change_qpc=0;
     explicit ProgressClock(Stream* s) {
         if(s&&SUCCEEDED(s->client->GetService(IID_PPV_ARGS(clock.GetAddressOf())))){
             if(FAILED(clock->GetFrequency(&frequency))||!frequency)clock.Reset();
@@ -16,7 +19,15 @@ struct ProgressClock {
         UINT64 pos=0,t=0;
         if(clock->GetPosition(&pos,&t)!=S_OK||!t){++failures;return;}
         if(samples&&(pos<last_position||t<last_qpc))++regressions;
-        if(!samples){first_position=pos;first_qpc=t;}
+        if(!samples){first_position=pos;first_qpc=t;last_change_qpc=t;}
+        else if(pos==last_position)++unchanged;
+        else if(pos>last_position&&t>=last_change_qpc){
+            if(position_steps_ms.size()<120000){
+                position_steps_ms.push_back(double(pos-last_position)*1000.0/double(frequency));
+                change_intervals_ms.push_back(double(t-last_change_qpc)/10000.0);
+            }
+            last_change_qpc=t;
+        }
         last_position=pos;last_qpc=t;++samples;
     }
     bool readable()const{return samples>=2&&last_qpc>first_qpc&&last_qpc-first_qpc>=10000000;}
@@ -29,7 +40,12 @@ struct ProgressClock {
         return "{\"available\":"+std::string(clock?"true":"false")+",\"verified\":"+(passes()?"true":"false")+
           ",\"frequency\":"+std::to_string(frequency)+",\"samples\":"+std::to_string(samples)+
           ",\"query_failures\":"+std::to_string(failures)+",\"position_regressions\":"+std::to_string(regressions)+
-          ",\"position_vs_qpc_ratio\":"+number(ratio())+"}";
+          ",\"position_vs_qpc_ratio\":"+number(ratio())+
+          ",\"unchanged_position_samples\":"+std::to_string(unchanged)+
+          ",\"position_step_p50_ms\":"+number(percentile(position_steps_ms,.5))+
+          ",\"position_step_p95_ms\":"+number(percentile(position_steps_ms,.95))+
+          ",\"position_change_interval_p50_ms\":"+number(percentile(change_intervals_ms,.5))+
+          ",\"position_change_interval_p95_ms\":"+number(percentile(change_intervals_ms,.95))+"}";
     }
 };
 struct StressWorkers {
@@ -54,7 +70,9 @@ struct StressWorkers {
     ~StressWorkers(){stop();}
 };
 struct TuneResult { bool functional=false,strict=false,clocks_verified=false; std::string json; };
-TuneResult tune_run(Stream* mic,Stream* out,int seconds,int workers){
+struct ScheduleConfig { bool high=false,hybrid=false,detailed_clock=false; };
+TuneResult tune_run(Stream* mic,Stream* out,int seconds,int workers,ScheduleConfig schedule={}){
+
     EventStats a(seconds),b(seconds);
     ProgressClock ac(mic),bc(out);
     HANDLE handles[2]{};Stream* streams[2]{};DWORD count=0;
@@ -63,6 +81,8 @@ TuneResult tune_run(Stream* mic,Stream* out,int seconds,int workers){
     if(!count)throw std::runtime_error("No endpoints selected");
     StressWorkers pressure(workers);
     Mmcss mmcss;bool unused=false;
+    bool high_applied=schedule.high&&mmcss.h&&AvSetMmThreadPriority(mmcss.h,AVRT_PRIORITY_HIGH);
+    uint64_t hybrid_polls=0;
     if(mic)mic->start();
     if(out)out->start();
     auto start=Clock::now();auto cpu0=threadtime();
@@ -70,15 +90,15 @@ TuneResult tune_run(Stream* mic,Stream* out,int seconds,int workers){
     uint64_t waits=0;
     bool early_stall=false;
     while(Clock::now()-start<std::chrono::seconds(seconds)){
-        DWORD r=WaitForMultipleObjects(count,handles,FALSE,50);
+        DWORD r=WaitForMultipleObjects(count,handles,FALSE,schedule.hybrid?1:50);
         auto now=Clock::now();
-        if(r==WAIT_TIMEOUT)++waits;
+        if(r==WAIT_TIMEOUT){if(schedule.hybrid)++hybrid_polls;else ++waits;}
         else {
             if(r>=WAIT_OBJECT_0+count)throw std::runtime_error("Audio wait failed");
             if(streams[r-WAIT_OBJECT_0]==out)render_event(*out,b,nullptr,0.0f,unused);
             else capture_event(*mic,a,nullptr);
         }
-        if(now>=next_clock){ac.sample();bc.sample();next_clock=now+std::chrono::milliseconds(50);}
+        if(schedule.detailed_clock||now>=next_clock){ac.sample();bc.sample();next_clock=now+std::chrono::milliseconds(50);}
         // In duplex, the other endpoint can keep the overall wait alive even if one stalls.
         // Abort only after a sustained per-endpoint stall (not a single late callback).
         auto dead=[&](Stream* s,const EventStats& st){
@@ -102,13 +122,21 @@ TuneResult tune_run(Stream* mic,Stream* out,int seconds,int workers){
             !st.zero_padding&&!clock.regressions&&(!clock.readable()||clock.passes()));
     };
     bool good=!early_stall&&!waits&&functional(mic,a,ac)&&functional(out,b,bc);
-    bool strict=good&&!a.late&&!b.late&&mmcss.h;
+    bool strict=good&&!a.late&&!b.late&&mmcss.h&&(!schedule.high||high_applied);
     bool clocks=(!mic||ac.passes())&&(!out||bc.passes());
+    if(schedule.detailed_clock){
+        auto verified=[&](Stream* stream,const EventStats& stats,const ProgressClock& clock){
+            return !stream||(clock.passes()&&!clock.failures&&realtime_progress(clock.ratio())&&realtime_progress(rate_ratio(stream,stats)));
+        };
+        clocks=verified(mic,a,ac)&&verified(out,b,bc);
+        good=good&&clocks;strict=strict&&clocks;
+    }
     std::ostringstream o;o<<"{\"functional_candidate\":"<<(good?"true":"false")
       <<",\"strict_candidate\":"<<(strict?"true":"false")<<",\"clocks_verified\":"<<(clocks?"true":"false")
       <<",\"early_stream_stall\":"<<(early_stall?"true":"false")<<",\"elapsed_seconds\":"<<number(elapsed)
       <<",\"stress_workers\":"<<workers<<",\"mmcss_active\":"<<(mmcss.h?"true":"false")
-      <<",\"wait_timeouts\":"<<waits<<",\"audio_thread_cpu_percent_one_logical_processor\":"<<number(cpu1>=cpu0?double(cpu1-cpu0)/1e7/elapsed*100:0)
+      <<",\"mmcss_high_requested\":"<<(schedule.high?"true":"false")<<",\"mmcss_high_applied\":"<<(high_applied?"true":"false")
+      <<",\"hybrid_clock_polls\":"<<hybrid_polls<<",\"wait_timeouts\":"<<waits<<",\"audio_thread_cpu_percent_one_logical_processor\":"<<number(cpu1>=cpu0?double(cpu1-cpu0)/1e7/elapsed*100:0)
       <<",\"capture_frame_progress_ratio\":"<<(mic?number(rate_ratio(mic,a)):"null")
       <<",\"render_frame_progress_ratio\":"<<(out?number(rate_ratio(out,b)):"null")
       <<",\"capture\":"<<(mic?a.json():"null")<<",\"render\":"<<(out?b.json():"null")

@@ -1,5 +1,8 @@
 #include "lowlevel.hpp"
 #include "core.hpp"
+#include "ks_graph.hpp"
+#include <map>
+#include <iostream>
 #include <windows.h>
 #include <winioctl.h>
 #include <mmreg.h>
@@ -41,23 +44,41 @@ std::wstring normalize(std::wstring s){
     for(auto& ch:s)ch=static_cast<wchar_t>(std::towlower(ch));
     return s;
 }
-std::set<std::wstring> topology_paths(const Endpoint& ep){
-    std::set<std::wstring> result;
+struct Anchor{std::wstring path;ULONG pin;};
+struct EndpointTopology{
+    std::set<std::wstring> paths;
+    std::vector<Anchor> anchors;
+};
+EndpointTopology topology_paths(const Endpoint& ep){
+    EndpointTopology result;
     ComPtr<IMMDeviceEnumerator> en;ComPtr<IMMDevice> d;
     ComPtr<IDeviceTopology> topology;
     if(FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator),nullptr,CLSCTX_ALL,IID_PPV_ARGS(en.GetAddressOf())))||
        FAILED(en->GetDevice(ep.id.c_str(),d.GetAddressOf()))||
        FAILED(d->Activate(__uuidof(IDeviceTopology),CLSCTX_ALL,nullptr,reinterpret_cast<void**>(topology.GetAddressOf()))))return result;
-    auto add=[&](LPWSTR raw){if(raw){result.insert(normalize(raw));CoTaskMemFree(raw);}};
     UINT n=0;if(FAILED(topology->GetConnectorCount(&n)))return result;
     for(UINT i=0;i<std::min(n,32u);++i){
-        ComPtr<IConnector> conn;
+        ComPtr<IConnector> conn,other;
+        ComPtr<IPart> part;ComPtr<IDeviceTopology> connected;
         if(FAILED(topology->GetConnector(i,conn.GetAddressOf())))continue;
-        LPWSTR path=nullptr;if(SUCCEEDED(conn->GetDeviceIdConnectedTo(&path)))add(path);
-        ComPtr<IConnector> other;ComPtr<IPart> part;ComPtr<IDeviceTopology> connected;
+        LPWSTR raw=nullptr;std::wstring connected_path;
+        if(SUCCEEDED(conn->GetDeviceIdConnectedTo(&raw))&&raw){
+            connected_path=normalize(raw);result.paths.insert(connected_path);CoTaskMemFree(raw);raw=nullptr;
+        }
         if(SUCCEEDED(conn->GetConnectedTo(other.GetAddressOf()))&&SUCCEEDED(other.As(&part))&&
            SUCCEEDED(part->GetTopologyObject(connected.GetAddressOf()))){
-            path=nullptr;if(SUCCEEDED(connected->GetDeviceId(&path)))add(path);
+            UINT id=0;
+            if(SUCCEEDED(connected->GetDeviceId(&raw))&&raw){
+                auto path=normalize(raw);CoTaskMemFree(raw);
+                result.paths.insert(path);
+                // The connector part's low 16 bits contain the KS pin factory ID
+                // (see Microsoft's SysVAD APO samples). Anchor only the connected part.
+                PartType type{};
+                if(SUCCEEDED(part->GetPartType(&type))&&type==Connector&&SUCCEEDED(part->GetLocalId(&id))){
+                    result.anchors.push_back({path,id&0xffffu});
+                    if(!connected_path.empty()&&connected_path!=path)result.anchors.push_back({connected_path,id&0xffffu});
+                }
+            }
         }
     }
     return result;
@@ -71,6 +92,7 @@ std::wstring reg_name(HDEVINFO info,SP_DEVINFO_DATA& dev,DWORD prop){
 }
 struct Filter{
     std::wstring path;std::string name;
+    std::set<std::wstring> aliases;
     bool mic=false,render=false;
 };
 std::vector<Filter> filters(const std::set<std::wstring>& mic,const std::set<std::wstring>& render){
@@ -95,7 +117,21 @@ std::vector<Filter> filters(const std::set<std::wstring>& mic,const std::set<std
         if(!seen.insert(key).second)continue;
         auto name=reg_name(info.h,dev,SPDRP_FRIENDLYNAME);
         if(name.empty())name=reg_name(info.h,dev,SPDRP_DEVICEDESC);
-        result.push_back({path,name.empty()?"Unnamed KS filter":narrow(name),mic.contains(key),render.contains(key)});
+        Filter f{path,name.empty()?"Unnamed KS filter":narrow(name),{key}};
+        // SetupAPI validates the same PnP device and reference string across
+        // interface classes. Never remove arbitrary GUIDs or compare names.
+        for(const GUID* category:{&KSCATEGORY_TOPOLOGY,&KSCATEGORY_RENDER,&KSCATEGORY_CAPTURE,&KSCATEGORY_REALTIME}){
+            SP_DEVICE_INTERFACE_DATA alias{};alias.cbSize=sizeof(alias);
+            if(!SetupDiGetDeviceInterfaceAlias(info.h,&iface,category,&alias))continue;
+            DWORD needed=0;SetupDiGetDeviceInterfaceDetailW(info.h,&alias,nullptr,0,&needed,nullptr);
+            if(needed<sizeof(SP_DEVICE_INTERFACE_DETAIL_DATA_W)||needed>65536)continue;
+            std::vector<BYTE> ab(needed);
+            auto* ad=reinterpret_cast<SP_DEVICE_INTERFACE_DETAIL_DATA_W*>(ab.data());ad->cbSize=sizeof(*ad);
+            if(SetupDiGetDeviceInterfaceDetailW(info.h,&alias,ad,needed,nullptr,nullptr))
+                f.aliases.insert(normalize(ad->DevicePath));
+        }
+        for(const auto& alias:f.aliases){f.mic=f.mic||mic.contains(alias);f.render=f.render||render.contains(alias);}
+        result.push_back(std::move(f));
     }
     return result;
 }
@@ -137,8 +173,9 @@ std::vector<KSIDENTIFIER> pin_list(HANDLE h,ULONG id,ULONG pin){
 struct CandidatePin{
     size_t filter=0;ULONG pin=0;bool capture=false;
     KSIDENTIFIER interface_id{},medium{};
+    bool available=false;
 };
-std::string pin_json(HANDLE h,ULONG pin,size_t index,const Filter& filter,std::vector<CandidatePin>& options){
+std::string pin_json(HANDLE h,ULONG pin,size_t index,std::vector<CandidatePin>& options,KSPIN_DATAFLOW& flow_out,bool& flow_ok){
     KSPIN_DATAFLOW flow{};KSPIN_COMMUNICATION comm{};KSPIN_CINSTANCES instances{};
     auto df=pin_value(h,KSPROPERTY_PIN_DATAFLOW,pin,flow);auto co=pin_value(h,KSPROPERTY_PIN_COMMUNICATION,pin,comm);
     auto ci=pin_value(h,KSPROPERTY_PIN_CINSTANCES,pin,instances);
@@ -152,14 +189,13 @@ std::string pin_json(HANDLE h,ULONG pin,size_t index,const Filter& filter,std::v
     }
     const KSIDENTIFIER* medium=nullptr;
     for(const auto& k:mediums)if(IsEqualGUID(k.Set,KSMEDIUMSETID_Standard)){medium=&k;break;}
+    flow_out=flow;flow_ok=df.ok;
+    // Track busy and non-looped hosts too, so they cannot disappear from the
+    // ambiguity check. Only a unique available looped-streaming pin is opened.
     bool eligible=df.ok&&co.ok&&(comm==KSPIN_COMMUNICATION_SINK||comm==KSPIN_COMMUNICATION_BOTH)&&
-        (looped||standard)&&medium&&(!ci.ok||instances.CurrentCount<instances.PossibleCount);
-    // Only open a host pin when the filter was matched to the exact selected
-    // endpoint's connected topology identity. Never infer match by friendly name.
-    if(eligible){
-        if(flow==KSPIN_DATAFLOW_OUT&&filter.mic)options.push_back({index,pin,true,looped?*looped:*standard,*medium});
-        if(flow==KSPIN_DATAFLOW_IN&&filter.render)options.push_back({index,pin,false,looped?*looped:*standard,*medium});
-    }
+        (looped||standard)&&medium&&(flow==KSPIN_DATAFLOW_IN||flow==KSPIN_DATAFLOW_OUT);
+    if(eligible)options.push_back({index,pin,flow==KSPIN_DATAFLOW_OUT,looped?*looped:*standard,*medium,
+        ci.ok&&instances.CurrentCount<instances.PossibleCount});
     std::ostringstream o;o<<"{\"pin_id\":"<<pin
       <<",\"dataflow\":"<<(df.ok?q(flow==KSPIN_DATAFLOW_IN?"in":flow==KSPIN_DATAFLOW_OUT?"out":"unknown"):"null")
       <<",\"communication\":"<<(co.ok?std::to_string(int(comm)):"null")
@@ -169,6 +205,56 @@ std::string pin_json(HANDLE h,ULONG pin,size_t index,const Filter& filter,std::v
       <<",\"standard_medium\":"<<(medium?"true":"false")<<",\"eligible_host_pin\":"<<(eligible?"true":"false")<<"}";
     return o.str();
 }
+struct PhysicalLink{KsVertex source;std::wstring path;ULONG pin=0;};
+struct FilterGraph{
+    ULONG pins=0;
+    DWORD topology_error=0;
+    std::vector<KSTOPOLOGY_CONNECTION> connections;
+    std::vector<KSPIN_DATAFLOW> flow;
+    std::vector<bool> known;
+};
+std::vector<size_t> match_path(const std::vector<Filter>& fs,const std::wstring& path){
+    std::vector<size_t> found;
+    for(size_t i=0;i<fs.size();i++)if(fs[i].aliases.contains(path))found.push_back(i);
+    return found;
+}
+std::vector<KSTOPOLOGY_CONNECTION> topology_connections(HANDLE h,DWORD& error){
+    std::vector<BYTE> data(65536);
+    auto p=prop(KSPROPSETID_Topology,KSPROPERTY_TOPOLOGY_CONNECTIONS);
+    auto r=property(h,&p,sizeof(p),data.data(),DWORD(data.size()));error=r.error;
+    if(!r.ok)return {};
+    KSMULTIPLE_ITEM header{};
+    if(r.bytes<sizeof(header)||r.bytes>data.size()){error=ERROR_INVALID_DATA;return {};}
+    std::memcpy(&header,data.data(),sizeof(header));
+    if(header.Size<sizeof(header)||header.Size>r.bytes||header.Count>(header.Size-sizeof(header))/sizeof(KSTOPOLOGY_CONNECTION)||header.Count>4096){
+        error=ERROR_INVALID_DATA;return {};
+    }
+    std::vector<KSTOPOLOGY_CONNECTION> result(header.Count);
+    if(!result.empty())std::memcpy(result.data(),data.data()+sizeof(header),result.size()*sizeof(result[0]));
+    return result;
+}
+void physical_link(HANDLE h,size_t filter,ULONG pin,std::vector<PhysicalLink>& links){
+    auto p=pin_prop(KSPROPERTY_PIN_PHYSICALCONNECTION,pin);
+    std::vector<BYTE> data(65536);
+    auto r=property(h,&p,sizeof(p),data.data(),DWORD(data.size()));
+    constexpr size_t start=offsetof(KSPIN_PHYSICALCONNECTION,SymbolicLinkName);
+    if(!r.ok||r.bytes<start+sizeof(wchar_t)||r.bytes>data.size())return;
+    ULONG size=0,other=0;std::memcpy(&size,data.data(),sizeof(size));
+    std::memcpy(&other,data.data()+sizeof(ULONG),sizeof(other));
+    if(size>r.bytes||size<start+sizeof(wchar_t)||(size-start)%sizeof(wchar_t))return;
+    std::wstring path((size-start)/sizeof(wchar_t),L'\0');
+    std::memcpy(path.data(),data.data()+start,path.size()*sizeof(wchar_t));
+    auto end=path.find(L'\0');if(end==std::wstring::npos||end==0)return;
+    path.resize(end);links.push_back({{filter,pin,true},normalize(path),other});
+}
+std::set<KsVertex> resolve_anchors(const EndpointTopology& ep,const std::vector<Filter>& fs,const std::vector<FilterGraph>& fg){
+    std::set<KsVertex> out;
+    for(const auto& anchor:ep.anchors){
+        auto found=match_path(fs,anchor.path);
+        if(found.size()==1&&anchor.pin<fg[found[0]].pins)out.insert({found[0],anchor.pin,true});
+    }
+    return out;
+}
 struct PinRequest{
     KSPIN_CONNECT connect{};
     KSDATAFORMAT data{};
@@ -176,7 +262,7 @@ struct PinRequest{
 };
 static_assert(offsetof(PinRequest,data)==sizeof(KSPIN_CONNECT));
 static_assert(offsetof(PinRequest,wave)==sizeof(KSPIN_CONNECT)+sizeof(KSDATAFORMAT));
-std::string allocation_trial(const Filter& filter,const CandidatePin& p,unsigned frames,unsigned bits){
+std::string allocation_trial(const Filter& filter,const CandidatePin& p,unsigned frames,unsigned bits,bool notify){
     KsHandle fh{CreateFileW(filter.path.c_str(),GENERIC_READ|GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_EXISTING,FILE_FLAG_OVERLAPPED,nullptr)};
     if(!fh.valid())return "{\"filter_open_error\":"+std::to_string(GetLastError())+"}";
     PinRequest request{};
@@ -198,21 +284,29 @@ std::string allocation_trial(const Filter& filter,const CandidatePin& p,unsigned
     auto create=module.h?reinterpret_cast<CreatePin>(GetProcAddress(module.h,"KsCreatePin")):nullptr;
     DWORD err=create?create(fh.h,&request.connect,p.capture?GENERIC_READ:GENERIC_WRITE,&pin.h):ERROR_PROC_NOT_FOUND;
     std::ostringstream o;o<<"{\"requested_frames\":"<<frames<<",\"requested_buffer_ms\":"<<number(ms(frames,48000))
-      <<",\"format\":{\"rate_hz\":48000,\"channels\":2,\"container_bits\":"<<bits
+      <<",\"notification_buffer\":"<<(notify?"true":"false")<<",\"format\":{\"rate_hz\":48000,\"channels\":2,\"container_bits\":"<<bits
       <<",\"valid_bits\":"<<(bits==32?24:bits)<<"},\"pin_create_error\":"<<err;
     if(err!=ERROR_SUCCESS||!pin.valid()){o<<"}";return o.str();}
     // A freshly created pin is checked to be stopped. No state changes are issued.
     KSSTATE state{};auto sp=prop(KSPROPSETID_Connection,KSPROPERTY_CONNECTION_STATE);
     auto sr=property(pin.h,&sp,sizeof(sp),&state,sizeof(state));
     o<<",\"state_query_error\":"<<sr.error<<",\"stopped\":"<<(sr.ok&&state==KSSTATE_STOP?"true":"false");
-    if(!sr.ok||state!=KSSTATE_STOP){o<<",\"skipped\":\"STOP state not confirmed\"}";return o.str();}
+    if(!sr.ok||sr.bytes<sizeof(state)||state!=KSSTATE_STOP){o<<",\"skipped\":\"STOP state not confirmed\"}";return o.str();}
     BOOL notification=FALSE;auto np=prop(KSPROPSETID_RtAudio,KSPROPERTY_RTAUDIO_QUERY_NOTIFICATION_SUPPORT);
     auto nr=property(pin.h,&np,sizeof(np),&notification,sizeof(notification));
     o<<",\"notification_supported\":"<<(nr.ok?(notification?"true":"false"):"null")<<",\"notification_query_error\":"<<nr.error;
-    KSRTAUDIO_BUFFER_PROPERTY bp{};bp.Property=prop(KSPROPSETID_RtAudio,KSPROPERTY_RTAUDIO_BUFFER);
-    bp.BaseAddress=nullptr;bp.RequestedBufferSize=frames*w.nBlockAlign;
-    KSRTAUDIO_BUFFER buffer{};
-    auto br=property(pin.h,&bp,sizeof(bp),&buffer,sizeof(buffer));
+    if(notify&&(!nr.ok||nr.bytes<sizeof(notification)||!notification)){o<<",\"skipped\":\"Notification support not confirmed\"}";return o.str();}
+    KSRTAUDIO_BUFFER buffer{};IoResult br;
+    if(notify){
+        KSRTAUDIO_BUFFER_PROPERTY_WITH_NOTIFICATION bp{};
+        bp.Property=prop(KSPROPSETID_RtAudio,KSPROPERTY_RTAUDIO_BUFFER_WITH_NOTIFICATION);
+        bp.BaseAddress=nullptr;bp.RequestedBufferSize=frames*w.nBlockAlign;bp.NotificationCount=2;
+        br=property(pin.h,&bp,sizeof(bp),&buffer,sizeof(buffer));
+    }else{
+        KSRTAUDIO_BUFFER_PROPERTY bp{};bp.Property=prop(KSPROPSETID_RtAudio,KSPROPERTY_RTAUDIO_BUFFER);
+        bp.BaseAddress=nullptr;bp.RequestedBufferSize=frames*w.nBlockAlign;
+        br=property(pin.h,&bp,sizeof(bp),&buffer,sizeof(buffer));
+    }
     o<<",\"buffer_allocation_error\":"<<br.error;
     if(br.ok&&br.bytes>=sizeof(buffer)&&buffer.BufferAddress&&buffer.ActualBufferSize&&buffer.ActualBufferSize<=w.nAvgBytesPerSec){
         o<<",\"mapping_available\":true,\"actual_buffer_bytes\":"<<buffer.ActualBufferSize
@@ -221,15 +315,15 @@ std::string allocation_trial(const Filter& filter,const CandidatePin& p,unsigned
         KSRTAUDIO_HWLATENCY latency{};auto lp=prop(KSPROPSETID_RtAudio,KSPROPERTY_RTAUDIO_HWLATENCY);
         auto lr=property(pin.h,&lp,sizeof(lp),&latency,sizeof(latency));
         o<<",\"hardware_latency_query_error\":"<<lr.error;
-        if(lr.ok)o<<",\"hardware_fifo_bytes\":"<<latency.FifoSize
+        if(lr.ok&&lr.bytes>=sizeof(latency))o<<",\"hardware_fifo_bytes\":"<<latency.FifoSize
                  <<",\"fifo_duration_ms\":"<<number(double(latency.FifoSize)*1000.0/w.nAvgBytesPerSec)
                  <<",\"chipset_delay_ms\":"<<number(latency.ChipsetDelay/10000.0)
                  <<",\"codec_delay_ms\":"<<number(latency.CodecDelay/10000.0);
         KSRTAUDIO_HWREGISTER_PROPERTY rp{};rp.Property=prop(KSPROPSETID_RtAudio,KSPROPERTY_RTAUDIO_POSITIONREGISTER);
         KSRTAUDIO_HWREGISTER reg{};auto rr=property(pin.h,&rp,sizeof(rp),&reg,sizeof(reg));
         o<<",\"position_register_query_error\":"<<rr.error
-         <<",\"position_register_mapped\":"<<(rr.ok&&reg.Register?"true":"false");
-        if(rr.ok&&reg.Register)o<<",\"position_register_width_bits\":"<<reg.Width<<",\"position_accuracy_bytes\":"<<reg.Accuracy;
+         <<",\"position_register_mapped\":"<<(rr.ok&&rr.bytes>=sizeof(reg)&&reg.Register?"true":"false");
+        if(rr.ok&&rr.bytes>=sizeof(reg)&&reg.Register)o<<",\"position_register_width_bits\":"<<reg.Width<<",\"position_accuracy_bytes\":"<<reg.Accuracy;
     }else o<<",\"mapping_available\":false";
     // Mapping is owned by the driver and released on pin close. Never read/write it,
     // read a register, set RUN, or register a DMA notification in this diagnostic.
@@ -239,41 +333,96 @@ std::string allocation_trial(const Filter& filter,const CandidatePin& p,unsigned
 std::string ks_inventory(const Endpoint& mic,const Endpoint& hp,bool allocate){
     if(!mic.capture||hp.capture)throw std::runtime_error("Select physical capture and render endpoints");
     auto mp=topology_paths(mic),rp=topology_paths(hp);
-    auto fs=filters(mp,rp);
+    auto fs=filters(mp.paths,rp.paths);
     std::vector<CandidatePin> options;
-    std::ostringstream o;o<<"{\"capture_topology_id_count\":"<<mp.size()<<",\"render_topology_id_count\":"<<rp.size()
+    std::vector<FilterGraph> fg(fs.size());
+    std::vector<PhysicalLink> physical;
+    KsGraph graph;
+    std::ostringstream o;o<<"{\"capture_topology_id_count\":"<<mp.paths.size()<<",\"render_topology_id_count\":"<<rp.paths.size()
+      <<",\"capture_connector_count\":"<<mp.anchors.size()<<",\"render_connector_count\":"<<rp.anchors.size()
       <<",\"filter_count\":"<<fs.size()<<",\"filters\":[";
     for(size_t i=0;i<fs.size();i++){
-        auto& f=fs[i];if(i)o<<",";
-        o<<"{\"index\":"<<i+1<<",\"name\":"<<q(f.name)<<",\"exact_capture_match\":"<<(f.mic?"true":"false")
-         <<",\"exact_render_match\":"<<(f.render?"true":"false");
+        auto& f=fs[i];auto& g=fg[i];if(i)o<<",";
+        o<<"{\"index\":"<<i+1<<",\"name\":"<<q(f.name)<<",\"alias_count\":"<<f.aliases.size()
+         <<",\"exact_capture_match\":"<<(f.mic?"true":"false")<<",\"exact_render_match\":"<<(f.render?"true":"false");
         KsHandle h{CreateFileW(f.path.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_EXISTING,FILE_FLAG_OVERLAPPED,nullptr)};
         if(!h.valid()){o<<",\"open_error\":"<<GetLastError()<<"}";continue;}
         ULONG pins=0;auto p=prop(KSPROPSETID_Pin,KSPROPERTY_PIN_CTYPES);
         auto cr=property(h.h,&p,sizeof(p),&pins,sizeof(pins));
-        o<<",\"pin_count_error\":"<<cr.error<<",\"pin_count\":"<<(cr.ok?std::to_string(pins):"null")<<",\"pins\":[";
-        if(cr.ok)for(ULONG j=0;j<std::min(pins,64ul);j++){if(j)o<<",";o<<pin_json(h.h,j,i,f,options);}
+        if(cr.ok&&pins<=64)g.pins=pins;
+        g.flow.resize(g.pins);g.known.resize(g.pins);
+        g.connections=topology_connections(h.h,g.topology_error);
+        o<<",\"pin_count_error\":"<<cr.error<<",\"pin_count\":"<<(cr.ok?std::to_string(pins):"null")
+         <<",\"topology_query_error\":"<<g.topology_error<<",\"internal_connections\":[";
+        bool first=true;
+        for(auto c:g.connections){
+            if(!first)o<<",";first=false;
+            o<<"["<<c.FromNode<<","<<c.FromNodePin<<","<<c.ToNode<<","<<c.ToNodePin<<"]";
+            bool from_pin=c.FromNode==KSFILTER_NODE,to_pin=c.ToNode==KSFILTER_NODE;
+            if((from_pin&&c.FromNodePin>=g.pins)||(to_pin&&c.ToNodePin>=g.pins))continue;
+            ks_edge(graph,{i,from_pin?c.FromNodePin:c.FromNode,from_pin},{i,to_pin?c.ToNodePin:c.ToNode,to_pin});
+        }
+        o<<"],\"pins\":[";
+        for(ULONG j=0;j<g.pins;j++){
+            if(j)o<<",";bool known=false;
+            o<<pin_json(h.h,j,i,options,g.flow[j],known);g.known[j]=known;
+            physical_link(h.h,i,j,physical);
+        }
         o<<"]}";
     }
-    o<<"],\"allocation_opt_in\":"<<(allocate?"true":"false")<<",\"allocation_trials\":[";
+    o<<"],\"physical_connections\":[";
     bool first=true;
-    if(allocate)for(bool capture:{true,false}){
-        std::vector<CandidatePin> eligible;
-        for(auto p:options)if(p.capture==capture)eligible.push_back(p);
+    for(auto& link:physical){
         if(!first)o<<",";first=false;
-        o<<"{\"direction\":"<<q(capture?"capture":"render")<<",\"exact_eligible_pin_count\":"<<eligible.size();
-        if(eligible.size()!=1){
-            o<<",\"skipped\":"<<q("No unique exact endpoint-to-filter host pin match; no guessed pin opened")<<"}";continue;
+        auto found=match_path(fs,link.path);auto a=link.source;
+        o<<"{\"filter\":"<<a.filter+1<<",\"pin\":"<<a.index<<",\"target_match_count\":"<<found.size()<<",\"target_pin\":"<<link.pin;
+        if(found.size()==1&&link.pin<fg[found[0]].pins){
+            auto b=KsVertex{found[0],link.pin,true};
+            o<<",\"target_filter\":"<<b.filter+1;
+            auto& ga=fg[a.filter];auto& gb=fg[b.filter];
+            if(ga.known[a.index]&&gb.known[b.index]&&ga.flow[a.index]!=gb.flow[b.index]){
+                if(ga.flow[a.index]==KSPIN_DATAFLOW_OUT)ks_edge(graph,a,b);else ks_edge(graph,b,a);
+                o<<",\"direction_verified\":true";
+            }
         }
-        auto p=eligible.front();o<<",\"filter_index\":"<<p.filter+1<<",\"pin_id\":"<<p.pin<<",\"trials\":[";
+        o<<"}";
+    }
+    auto anchors_m=resolve_anchors(mp,fs,fg),anchors_r=resolve_anchors(rp,fs,fg);
+    // Mic: follow the signal towards a host capture sink. Headphones:
+    // traverse against the signal to a host render source.
+    o<<"],\"allocation_opt_in\":"<<(allocate?"true":"false")<<",\"endpoint_mapping\":[";
+    first=true;
+    for(bool capture:{true,false}){
+        if(!first)o<<",";first=false;
+        auto& anchors=capture?anchors_m:anchors_r;
+        auto reached=ks_reachable(graph,anchors,!capture);
+        std::vector<CandidatePin> eligible;
+        for(auto p:options)if(p.capture==capture&&reached.contains({p.filter,p.pin,true}))eligible.push_back(p);
+        o<<"{\"direction\":"<<q(capture?"capture":"render")<<",\"anchors\":[";
+        bool f=true;for(auto a:anchors){if(!f)o<<",";f=false;o<<"["<<a.filter+1<<","<<a.index<<"]";}
+        o<<"],\"reachable_pin_count\":"<<std::count_if(reached.begin(),reached.end(),[](auto v){return v.external;})
+         <<",\"candidate_count\":"<<eligible.size()<<",\"candidate_pins\":[";
+        f=true;for(auto p:eligible){if(!f)o<<",";f=false;o<<"{\"filter\":"<<p.filter+1<<",\"pin\":"<<p.pin
+            <<",\"available\":"<<(p.available?"true":"false")<<",\"looped\":"<<(p.interface_id.Id==KSINTERFACE_STANDARD_LOOPED_STREAMING?"true":"false")<<"}";}
+        o<<"]";
+        if(!allocate){o<<"}";continue;}
+        if(anchors.size()!=1||eligible.size()!=1){
+            o<<",\"skipped\":\"No unique anchored directional host pin; no guessed pin opened\"}";continue;
+        }
+        auto p=eligible.front();
+        if(!p.available||p.interface_id.Id!=KSINTERFACE_STANDARD_LOOPED_STREAMING){
+            o<<",\"skipped\":\"Unique pin unavailable or not looped streaming\"}";continue;
+        }
+        o<<",\"filter_index\":"<<p.filter+1<<",\"pin_id\":"<<p.pin<<",\"trials\":[";
         bool first_trial=true;
-        for(unsigned frames:{48u,96u,144u,240u,480u}){
+        for(bool notify:{false,true})for(unsigned frames:ks_probe_frames()){
             if(!first_trial)o<<",";first_trial=false;
-            o<<allocation_trial(fs[p.filter],p,frames,capture?32u:16u);
+            std::cout<<"  "<<(capture?"Capture":"Render")<<" "<<ms(frames,48000)<<" ms "<<(notify?"notification":"plain")<<" buffer...\n"<<std::flush;
+            o<<allocation_trial(fs[p.filter],p,frames,capture?32u:16u,notify);
         }
         o<<"]}";
     }
-    o<<"],\"note\":"<<q("Read-only filter enumeration and opt-in stopped-pin WaveRT allocation only. No register dereference, audio streaming, data access, device changes, or private device identifiers exported.")<<"}";
+    o<<"],\"note\":"<<q("Directional KS topology and SetupAPI aliases. Stopped-pin allocation only; no audio streaming, mapped data access, register dereference, device settings or private identifiers exported. Internal nodes are conservatively collapsed; ambiguous routes are skipped.")<<"}";
     return o.str();
 }
 }

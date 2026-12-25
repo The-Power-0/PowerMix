@@ -190,18 +190,25 @@ LowResult timer_run(const Endpoint& ep,const NativeFormat& f,const TimerConfig& 
     }
     return result;
 }
-LowResult event_worker(const Endpoint& ep,const NativeFormat& f,REFERENCE_TIME period,int seconds,bool explicit_zeros){
+struct ThreadAffinity {
+    DWORD_PTR previous=0;
+    explicit ThreadAffinity(DWORD_PTR mask){if(mask)previous=SetThreadAffinityMask(GetCurrentThread(),mask);}
+    ~ThreadAffinity(){if(previous)SetThreadAffinityMask(GetCurrentThread(),previous);}
+};
+LowResult event_worker(const Endpoint& ep,const NativeFormat& f,REFERENCE_TIME period,int seconds,bool explicit_zeros,
+                       ScheduleConfig schedule={},DWORD_PTR mask=0){
     LowResult result;
     try{
-        WorkerCom com;auto s=open_exclusive(ep,f,period,explicit_zeros);
+        WorkerCom com;ThreadAffinity affinity(mask);auto s=open_exclusive(ep,f,period,explicit_zeros);
         result.start=Clock::now();
         // 0.1.2's sustained check, with a dedicated worker per endpoint.
-        auto r=tune_run(ep.capture?s.get():nullptr,ep.capture?nullptr:s.get(),seconds,0);
+        auto r=tune_run(ep.capture?s.get():nullptr,ep.capture?nullptr:s.get(),seconds,0,schedule);
         result.end=Clock::now();
         result.measured_p95=ms(s->frames,f.get()->nSamplesPerSec);
-        result.functional=r.functional&&r.clocks_verified;result.strict=r.strict&&r.clocks_verified;
+        result.functional=r.functional&&r.clocks_verified;result.strict=r.strict&&r.clocks_verified&&(!mask||affinity.previous);
         result.json="{\"stream\":"+s->info()+",\"explicit_zero_pcm\":"+(explicit_zeros?"true":"false")+
           ",\"functional_candidate\":"+(result.functional?"true":"false")+",\"strict_candidate\":"+(result.strict?"true":"false")+
+          ",\"affinity_requested\":"+(mask?"true":"false")+",\"affinity_applied\":"+(affinity.previous?"true":"false")+
           ",\"run\":"+r.json+"}";
     }catch(const std::exception& e){
         result.end=Clock::now();result.json="{\"requested_period_ms\":"+number(period/10000.0)+",\"error\":"+q(e.what())+"}";
@@ -301,4 +308,93 @@ std::string lowlevel_audio(const Endpoint& mic,const Endpoint& hp,int sweep_seco
     o<<"],\"recommendation\":"<<recommendation<<",\"note\":"<<q("PCM zeros only, capture discarded. Queue depth and driver clock are software observations, not acoustic latency. Timer capacity/device period is requested, not necessarily the active period.")<<"}";
     return o.str();
 }
+namespace {
+std::string device_clock_probe(const Endpoint& ep){
+    try{
+        WorkerCom com;
+        std::unique_ptr<Stream> s;
+        try{s=open_shared(ep,true,AudioCategory_Other);}
+        catch(const std::exception&){s=open_shared(ep,false,AudioCategory_Other);}
+        ComPtr<IAudioClock> clock;ComPtr<IAudioClock2> device;
+        check(s->client->GetService(IID_PPV_ARGS(clock.GetAddressOf())),"Get IAudioClock");
+        check(clock.As(&device),"Get IAudioClock2");
+        std::vector<double> steps,intervals;steps.reserve(12000);intervals.reserve(12000);
+        EventStats stats(5);Mmcss mmcss;
+        uint64_t pos0=0,pos1=0,q0=0,q1=0,last_change=0,errors=0,samples=0,repeated=0,regressions=0;
+        bool primed=false;s->start();auto start=Clock::now();
+        while(Clock::now()-start<std::chrono::seconds(5)){
+            DWORD wait=WaitForSingleObject(s->event.h,1);
+            if(wait==WAIT_OBJECT_0){
+                if(ep.capture)capture_event(*s,stats,nullptr);else render_event(*s,stats,nullptr,0.0f,primed);
+            }else if(wait!=WAIT_TIMEOUT)throw std::runtime_error("Device clock wait failed");
+            UINT64 p=0,qpc=0;
+            if(device->GetDevicePosition(&p,&qpc)!=S_OK||!qpc){++errors;continue;}
+            if(!samples){pos0=p;q0=qpc;last_change=qpc;}
+            else if(p<pos1||qpc<q1)++regressions;
+            else if(p==pos1)++repeated;
+            else if(steps.size()<steps.capacity()){
+                steps.push_back(double(p-pos1));intervals.push_back(double(qpc-last_change)/10000.0);last_change=qpc;
+            }
+            pos1=p;q1=qpc;++samples;
+        }
+        s->stop();
+        double frames_per_second=samples>1&&q1>q0&&pos1>=pos0?double(pos1-pos0)/double(q1-q0)*1e7:
+            std::numeric_limits<double>::quiet_NaN();
+        std::ostringstream o;o<<"{\"stream\":"<<s->info()<<",\"api\":\"IAudioClock2::GetDevicePosition\",\"samples\":"<<samples<<",\"errors\":"<<errors
+          <<",\"regressions\":"<<regressions<<",\"repeated_positions\":"<<repeated<<",\"observed_device_frames_per_second\":"<<number(frames_per_second)
+          <<",\"position_step_frames\":"<<samples_json(steps)<<",\"observed_change_interval_ms\":"<<samples_json(intervals)
+          <<",\"capture_discontinuities\":"<<stats.discontinuities<<",\"timestamp_errors\":"<<stats.timestamp_errors<<"}";
+        return o.str();
+    }catch(const std::exception& e){return "{\"error\":"+q(e.what())+"}";}
+}
+}
+std::string scheduling_audio(const Endpoint& mic,const Endpoint& hp,int seconds){
+    if(!mic.capture||hp.capture)throw std::runtime_error("Select physical capture and render endpoints");
+    if(seconds<5||seconds>120)throw std::runtime_error("Invalid scheduling test duration");
+    auto mc=survey(mic),rc=survey(hp);
+    unsigned rate=0;
+    for(unsigned hz:{48000u,44100u,96000u})
+        if(!preferred_formats(mc,hz,true).empty()&&!preferred_formats(rc,hz,false).empty()){rate=hz;break;}
+    if(!rate)return "{\"error\":\"No common exclusive sample rate\"}";
+    auto mf=best_low_format(mc,true,rate),rf=best_low_format(rc,false,rate);
+    auto mp=std::max<REFERENCE_TIME>(mc.minimum,30000),rp=std::max<REFERENCE_TIME>(rc.minimum,50000);
+    DWORD_PTR process=0,system=0,first_cpu=0,second_cpu=0;
+    if(GetProcessAffinityMask(GetCurrentProcess(),&process,&system)){
+        for(unsigned i=0;i<sizeof(DWORD_PTR)*8;i++){
+            DWORD_PTR bit=DWORD_PTR(1)<<i;if(!(process&bit))continue;
+            if(!first_cpu)first_cpu=bit;else {second_cpu=bit;break;}
+        }
+    }
+    struct Trial{const char* name;ScheduleConfig config;bool separate;};
+    std::vector<Trial> trials={
+        {"event_normal",{false,false,true},false},
+        {"event_high",{true,false,true},false},
+        {"event_high_distinct_logical_cpus",{true,false,true},true},
+        {"event_high_hybrid_clock_poll",{true,true,true},false},
+        {"event_high_distinct_logical_cpus_hybrid",{true,true,true},true}
+    };
+    std::ostringstream o;o<<"{\"microphone\":"<<q(mic.name)<<",\"headphones\":"<<q(hp.name)
+      <<",\"rate_hz\":"<<rate<<",\"seconds_per_trial\":"<<seconds<<",\"distinct_affinity_available\":"<<(second_cpu?"true":"false");
+    std::cout<<"  Shared-mode hardware device position probes...\n"<<std::flush;
+    std::string dc_m,dc_r;
+    {std::jthread a([&]{dc_m=device_clock_probe(mic);});std::jthread b([&]{dc_r=device_clock_probe(hp);});}
+    o<<",\"shared_device_clock\":{\"capture\":"<<dc_m<<",\"render\":"<<dc_r<<"},\"trials\":[";
+    bool first=true;
+    for(auto t:trials){
+        if(!first)o<<",";first=false;
+        o<<"{\"profile\":"<<q(t.name);
+        if(t.separate&&!second_cpu){o<<",\"skipped\":\"Two distinct allowed logical processors unavailable\"}";continue;}
+        std::cout<<"  Scheduling profile "<<t.name<<"...\n"<<std::flush;
+        LowResult cap,render;
+        {std::jthread a([&]{cap=event_worker(mic,mf,mp,seconds,false,t.config,t.separate?first_cpu:0);});
+         std::jthread b([&]{render=event_worker(hp,rf,rp,seconds,true,t.config,t.separate?second_cpu:0);});}
+        auto overlap=std::max(0.0,std::chrono::duration<double>(std::min(cap.end,render.end)-std::max(cap.start,render.start)).count());
+        bool functional=overlap>=seconds*.9&&cap.functional&&render.functional;
+        o<<",\"capture\":"<<cap.json<<",\"render\":"<<render.json<<",\"overlap_seconds\":"<<number(overlap)
+          <<",\"functional_pair\":"<<(functional?"true":"false")<<",\"strict_pair\":"<<(functional&&cap.strict&&render.strict?"true":"false")<<"}";
+    }
+    o<<"],\"note\":"<<q("Event-driven exclusive playback/capture; explicit PCM zeros and discarded capture. Hybrid waits sample WASAPI stream position between events. Shared IAudioClock2 device position is separate and does not establish exclusive DMA cadence or acoustic latency. Logical CPU affinity is temporary and not P-core or physical-core verified; no system power, priority or device settings changed. No game or synthetic load in this test.")<<"}";
+    return o.str();
+}
+
 }
