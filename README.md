@@ -4,6 +4,13 @@
 
 **Native Windows audio control and ultra-low-latency LAN voice — without additional hardware.**
 
+## v0.7.0 — Managed virtual audio (alpha)
+
+- PowerMix automatically starts two virtual cables in a windowless companion, with a dedicated Start/Stop virtual audio control. Stopping mixing leaves the devices available; exiting PowerMix closes its private lifetime pipe, even if the app crashes. One bounded recovery attempt follows an unexpected exit; an already running external companion is not taken over.
+- The existing elevated USB/IP attach broker attempts to rename the four endpoint friendly names to PowerMix Headphones, PowerMix Microphone, PowerMix Internal Mic Feed and PowerMix Internal Game Capture in the default Program Files installation. UAC is still required. Windows may reject endpoint property changes; the original names remain usable. Custom/portable installs skip elevated branding. No driver or Windows default-device settings are modified by the branding step.
+- Select PowerMix Headphones and PowerMix Microphone in CS2 if the names are verified; otherwise select Speakers (Virtual Cable 01) and Microphone (Virtual Cable 02). Never select the internal feed. Route identity uses adapter name and direction instead of the editable friendly name, and rejects ambiguous pairs. The existing 20 ms companion buffer, audio engine and LAN discovery are unchanged.
+- Hardware validation pending: Windows endpoint name readback, startup/UAC, cleanup, crash recovery and two-PC gameplay.
+
 ## v0.6.0 — Automatic LAN rooms (alpha)
 
 - Turn on LAN voice, choose **Auto room**, and press **Start mixing** on both PCs. The default room is HOME, so no IP entry is required. **New code** generates a random room identifier; enter the same code on the second PC to create a separate room. LAN voice still requires explicit confirmation on each PC.

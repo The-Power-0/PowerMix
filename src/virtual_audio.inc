@@ -6,7 +6,7 @@
 #include <mutex>
 namespace pm {
 namespace {
-bool pm_endpoint(const Endpoint& ep){return ep.name.find("PowerMix")!=std::string::npos || ep.name.find("Virtual Cable")!=std::string::npos;}
+bool pm_endpoint(const Endpoint& ep){return cable_role(ep)!=CableRole::none || ep.name.find("PowerMix")!=std::string::npos || ep.name.find("Virtual Cable")!=std::string::npos;}
 std::unique_ptr<Stream> open_pm_virtual(const Endpoint& ep,bool loopback){
     auto s=std::make_unique<Stream>();s->client=client_for(ep,false,AudioCategory_Other);
     s->shared_format=mix_format(s->client.Get());auto* w=s->fmt();
@@ -248,7 +248,7 @@ std::string route_buffer_json(const RouteBuffer& b){
 }
 }
 std::string virtual_audio_test(const Endpoint& mic,const Endpoint& headphones,const Endpoint& game,const Endpoint& feed,const Endpoint& virtual_mic,int seconds,unsigned gain,LocalRouteControls* controls,VoiceState* voice,void* wake){
-    const bool cables=game.name=="Speakers (Virtual Cable 01)"&&feed.name=="Speakers (Virtual Cable 02)"&&virtual_mic.name=="Microphone (Virtual Cable 02)";
+    const bool cables=cable_role(game)==CableRole::game&&cable_role(feed)==CableRole::feed&&cable_role(virtual_mic)==CableRole::microphone;
     if(!mic.capture||headphones.capture||game.capture||feed.capture||!virtual_mic.capture||pm_endpoint(mic)||pm_endpoint(headphones)||!cables||game.id==feed.id||mic.id==virtual_mic.id||headphones.id==game.id||headphones.id==feed.id||seconds<10||seconds>600||gain>100)
         throw std::runtime_error("Select two physical devices and a supported, distinct virtual route");
     LocalRouteControls cli;cli.game_gain=gain;cli.master_gain=100;

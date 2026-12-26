@@ -1,4 +1,5 @@
 #include "audio.hpp"
+#include "virtual_identity.hpp"
 #include "advanced.hpp"
 #include "bridge.hpp"
 #include "tuning.hpp"
@@ -218,6 +219,8 @@ std::vector<Endpoint> endpoints(){
             if(SUCCEEDED(d->OpenPropertyStore(STGM_READ,props.GetAddressOf())) &&
                SUCCEEDED(props->GetValue(PKEY_Device_FriendlyName,&v)) && v.vt==VT_LPWSTR && v.pwszVal)ep.name=utf8(v.pwszVal);
             PropVariantClear(&v);
+            if(props && SUCCEEDED(props->GetValue(PKEY_DeviceInterface_FriendlyName,&v)) && v.vt==VT_LPWSTR && v.pwszVal)ep.adapter=utf8(v.pwszVal);
+            PropVariantClear(&v);
             if(ep.name.empty())ep.name="Unnamed endpoint";
             const char* roles[]={"console","multimedia","communications"};
             for(size_t k=0;k<3;k++)if(defaults[k]==ep.id){if(!ep.roles.empty())ep.roles+=", ";ep.roles+=roles[k];}
@@ -225,6 +228,35 @@ std::vector<Endpoint> endpoints(){
         }
     }
     return out;
+}
+// Called only by the elevated companion after its verified local attach operation.
+bool brand_virtual_endpoints(){
+    auto en=enumerator();
+    for(int attempt=0;attempt<40;++attempt){
+        auto eps=endpoints();bool complete=true;
+        for(auto role:cable_roles){auto ep=unique_cable(eps,role);if(!ep || ep->adapter.empty()){complete=false;break;}}
+        if(!complete){std::this_thread::sleep_for(std::chrono::milliseconds(250));continue;}
+        bool ok=true;
+        for(auto role:cable_roles){
+            auto ep=unique_cable(eps,role);
+            if(branded_endpoint(*ep))continue;
+            ComPtr<IMMDevice> dev;ComPtr<IPropertyStore> props;
+            HRESULT hr=en->GetDevice(ep->id.c_str(),dev.GetAddressOf());
+            if(SUCCEEDED(hr))hr=dev->OpenPropertyStore(STGM_READWRITE,props.GetAddressOf());
+            if(SUCCEEDED(hr)){
+                std::string ascii=cable_label(role);std::wstring label(ascii.begin(),ascii.end());
+                PROPVARIANT value{};value.vt=VT_LPWSTR;value.pwszVal=label.data();
+                // FriendlyName is the Windows endpoint label; never change the underlying adapter identity.
+                hr=props->SetValue(PKEY_Device_FriendlyName,value);
+                if(SUCCEEDED(hr))hr=props->Commit();
+            }
+            if(FAILED(hr)){ok=false;std::cerr<<"Endpoint branding failed: "<<hrstr(hr)<<"\n";}
+        }
+        auto verified=endpoints();
+        for(auto role:cable_roles){auto ep=unique_cable(verified,role);if(!ep||!branded_endpoint(*ep))ok=false;}
+        return ok;
+    }
+    return false;
 }
 std::string scan_audio(const std::vector<Endpoint>& list){
     std::ostringstream o;o<<"{\"endpoints\":[";

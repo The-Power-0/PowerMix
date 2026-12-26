@@ -67,6 +67,9 @@ jobs:
       - name: Patch virtual audio clock and endpoint ordering
         shell: pwsh
         run: python powermix/scripts/patch_virtual_cable_timing.py virtual-cables/src/internal/usbip
+      - name: Add PowerMix managed companion mode
+        shell: pwsh
+        run: python powermix/scripts/patch_virtual_cable_managed.py virtual-cables/src/cmd/virtualcables
       - uses: actions/setup-go@v5
         with:
           cache: false

@@ -1,4 +1,5 @@
 #include "audio.hpp"
+#include "virtual_identity.hpp"
 #include "advanced.hpp"
 #include "lowlevel.hpp"
 #include "schedule_supervisor.hpp"
@@ -21,34 +22,17 @@ struct COM {
     COM(){if(FAILED(hr))throw std::runtime_error("COM initialization failed");}
     ~COM(){CoUninitialize();}
 };
-bool start_bundled_virtual_cables() {
-    static HANDLE owned = nullptr;
-    if (owned && WaitForSingleObject(owned, 0) != WAIT_OBJECT_0) { std::wcout << L"Companion started by this PowerMix instance is still running.\n"; return false; }
-    if (owned) { CloseHandle(owned); owned = nullptr; }
-    wchar_t module[32768]{};
-    DWORD n = GetModuleFileNameW(nullptr, module, 32768);
-    if (!n || n >= 32768) { std::wcout << L"Cannot locate PowerMix executable.\n"; return false; }
-    auto exe = std::filesystem::path(module).parent_path() / L"virtual-cables" / L"virtualcables.exe";
-    std::error_code ec;
-    if (!std::filesystem::is_regular_file(exe, ec)) { std::wcout << L"Bundled companion not found.\n"; return false; }
-    STARTUPINFOW si{}; si.cb = sizeof(si);
-    PROCESS_INFORMATION pi{};
-    if (!CreateProcessW(exe.c_str(), nullptr, nullptr, nullptr, FALSE, CREATE_NEW_CONSOLE, nullptr, exe.parent_path().c_str(), &si, &pi)) { std::wcout << L"Companion launch failed: " << GetLastError() << L"\n"; return false; }
-    CloseHandle(pi.hThread);
-    owned = pi.hProcess;
-    return true;
-}
 
 void banner(){
     HANDLE h=GetStdHandle(STD_OUTPUT_HANDLE);CONSOLE_SCREEN_BUFFER_INFO c{};
     bool console=GetConsoleScreenBufferInfo(h,&c)!=0;
     if(console)SetConsoleTextAttribute(h,FOREGROUND_RED|FOREGROUND_INTENSITY);
-    std::cout<<"POWERMIX  |  LAN VOICE + AUDIO LAB  v0.6.0\n";
+    std::cout<<"POWERMIX  |  LAN VOICE + AUDIO LAB  v0.7.0\n";
     if(console)SetConsoleTextAttribute(h,c.wAttributes);
     std::cout<<"Measure first. Optimize second.\n\n";
 }
 void help(){
-    std::cout<<"PowerMix 0.6.0 - native Windows LAN voice and audio diagnostics\n"
+    std::cout<<"PowerMix 0.7.0 - native Windows LAN voice and audio diagnostics\n"
              <<"  PowerMix.exe                 Interactive diagnostic menu\n"
              <<"  PowerMix.exe --voice MIC HEADPHONES LOCAL_IPV4 PEER_IPV4 [SECONDS; 0 = persistent] [--stable] --talk  LAN voice\n"
              <<"  PowerMix.exe --scan          Query all active audio endpoints (no streams)\n"
@@ -140,7 +124,7 @@ void report(const std::string& kind,const std::string& data) {
     auto sub=std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count()%1000;
     std::ostringstream name;name<<"PowerMix-report-"<<kind<<"-"<<std::put_time(&utc,"%Y%m%dT%H%M%S")<<"-"<<sub<<"Z.json";
     std::ostringstream date;date<<std::put_time(&utc,"%Y-%m-%dT%H:%M:%SZ");
-    auto json=pretty("{\"version\":\"0.6.0\",\"kind\":"+pm::q(kind)+",\"utc\":"+pm::q(date.str())+",\"result\":"+data+"}");
+    auto json=pretty("{\"version\":\"0.7.0\",\"kind\":"+pm::q(kind)+",\"utc\":"+pm::q(date.str())+",\"result\":"+data+"}");
     std::cout<<json<<"\n";
     std::ofstream out(name.str(),std::ios::binary);
     if(!out)throw std::runtime_error("Unable to write report in current folder");
@@ -228,18 +212,11 @@ void menu() {
             else if(choice==L"15"){
                 auto eps=pm::endpoints();list_audio(eps);
 
-                auto unique=[&](const char* name,bool capture)->const pm::Endpoint* {const pm::Endpoint* found=nullptr;for(const auto& ep:eps)if(ep.name==name && ep.capture==capture){if(found)return nullptr;found=&ep;}return found;};
-                const auto* vc_game=unique("Speakers (Virtual Cable 01)",false);
-                const auto* vc_feed=unique("Speakers (Virtual Cable 02)",false);
-                const auto* vc_mic=unique("Microphone (Virtual Cable 02)",true);
+                const auto* vc_game=pm::unique_cable(eps,pm::CableRole::game);
+                const auto* vc_feed=pm::unique_cable(eps,pm::CableRole::feed);
+                const auto* vc_mic=pm::unique_cable(eps,pm::CableRole::microphone);
                 if(!vc_game || !vc_feed || !vc_mic){
-                    std::cout<<"Virtual Cables 01/02 endpoints missing or ambiguous; restore their original names and retry.\n";
-                    bool any_vc=false;
-                    for(const auto& ep:eps) if(ep.name.find("Virtual Cable ")!=std::string::npos) any_vc=true;
-                    if(!any_vc){
-                        std::wcout<<L"Experimental: USBip must already be installed. Starting the companion may request elevation and change Windows audio defaults. Do not start if it is already running. PowerMix does not install or stop it. Do not use the companion's driver download.\n";
-                        if(ask(L"Type START to open the bundled companion, or Enter to cancel: ")==L"START" && start_bundled_virtual_cables()) std::wcout<<L"Wait for devices, then choose option 15 again. Close the companion yourself when done.\n";
-                    }
+                    std::cout<<"Virtual cable endpoints missing or ambiguous. Open PowerMix desktop to manage virtual audio.\n";
                     continue;
                 }
                 const auto& mic=select_endpoint(eps,L"Physical headset mic number: ",true);
@@ -347,6 +324,7 @@ int wmain(int argc,wchar_t** argv) {
         if(argc==1){COM com;banner();menu();return 0;}
         std::wstring cmd=argv[1];
         if(cmd==L"--help"&&argc==2){help();return 0;}
+        if(cmd==L"--brand-endpoints"&&argc==2){COM com;return pm::brand_virtual_endpoints()?0:2;}
         if(cmd==L"--self-test"&&argc==2) {
             if(pm::ms(48,48000)!=1.0||pm::percentile({3,1,2},.5)!=2||pm::q("\n")!="\"\\n\"")return 1;
             std::cout<<"Smoke test passed.\n";return 0;
