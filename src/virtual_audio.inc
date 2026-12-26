@@ -22,14 +22,16 @@ std::unique_ptr<Stream> open_pm_virtual(const Endpoint& ep,bool loopback){
 struct RoutePipe {
     RouteBuffer buffer;
     std::mutex mutex;
-    RoutePipe(size_t capacity,size_t base,size_t ceiling):buffer(capacity,base,ceiling){}
+    RoutePipe(size_t capacity,size_t base,size_t ceiling,bool sparse=false):buffer(capacity,base,ceiling,sparse){}
     void write(const StereoFrame* data,size_t n){std::lock_guard lock(mutex);buffer.write(data,n);}
     void read(StereoFrame* data,size_t n){std::lock_guard lock(mutex);buffer.read(data,n);}
     void clear(){std::lock_guard lock(mutex);buffer.clear();}
 };
 struct RouteStats {
     uint64_t frames=0,packets=0,events=0,discontinuities=0,timestamp_errors=0,non_silent=0,max_packet=0;
-    double max_gap_ms=0,elapsed_ms=0;
+    double max_gap_ms=0,max_packet_gap_ms=0,elapsed_ms=0;
+    uint64_t silent_packets=0,signal_frames=0,packet_gaps_over_25ms=0,position_gaps=0,position_gap_frames=0,position_backtracks=0,last_position_end=0;
+    bool position_seen=false;
     Clock::time_point begun{},last_event{},last_packet{};
     std::string format="null";
     void start(){begun=last_event=last_packet=Clock::now();}
@@ -40,13 +42,36 @@ struct RouteStats {
     void packet(UINT32 n,DWORD flags=0){
         if(packets&&(flags&AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY))++discontinuities;
         if(flags&AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR)++timestamp_errors;
-        frames+=n;++packets;max_packet=std::max<uint64_t>(max_packet,n);last_packet=Clock::now();
+        const auto now=Clock::now();
+        if(packets){
+            const double gap=std::chrono::duration<double,std::milli>(now-last_packet).count();
+            max_packet_gap_ms=std::max(max_packet_gap_ms,gap);
+            if(gap>25)++packet_gaps_over_25ms;
+        }
+        frames+=n;++packets;max_packet=std::max<uint64_t>(max_packet,n);last_packet=now;
+    }
+    void capture_packet(UINT32 n,DWORD flags,UINT64 position,uint64_t signal){
+        if(!signal)++silent_packets;
+        signal_frames+=signal;
+        if(flags&AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR)position_seen=false;
+        else{
+            if(position_seen){
+                if(position>last_position_end){++position_gaps;position_gap_frames+=position-last_position_end;}
+                else if(position<last_position_end)++position_backtracks;
+            }
+            last_position_end=position+n;position_seen=true;
+        }
+        packet(n,flags);
     }
     void finish(){elapsed_ms=std::chrono::duration<double,std::milli>(Clock::now()-begun).count();}
     std::string json() const {
         std::ostringstream o;o<<"{\"frames\":"<<frames<<",\"packets\":"<<packets<<",\"events\":"<<events
             <<",\"discontinuities\":"<<discontinuities<<",\"timestamp_errors\":"<<timestamp_errors
             <<",\"max_packet_frames\":"<<max_packet<<",\"max_event_gap_ms\":"<<number(max_gap_ms)
+            <<",\"max_packet_gap_ms\":"<<number(max_packet_gap_ms)<<",\"packet_gaps_over_25ms\":"<<packet_gaps_over_25ms
+            <<",\"silent_capture_packets\":"<<silent_packets<<",\"capture_signal_frames\":"<<signal_frames
+            <<",\"capture_position_gaps\":"<<position_gaps<<",\"capture_position_gap_frames\":"<<position_gap_frames
+            <<",\"capture_position_backtracks\":"<<position_backtracks
             <<",\"elapsed_ms\":"<<number(elapsed_ms)<<",\"effective_frames_per_second\":"<<number(elapsed_ms>0?frames*1000.0/elapsed_ms:0)<<"}";
         return o.str();
     }
@@ -100,17 +125,19 @@ void route_capture(Stream& s,RouteRun& run,RouteStats& stats,RoutePipe* pipe,Loc
                 processor.set_mic_gain(settings.mic_gain.load()/100.f);processor.set_muted(muted);
                 if(muted!=was_muted){if(pipe)pipe->clear();offset=0;was_muted=muted;}
             }
+            uint64_t signal=0;
             for(UINT32 i=0;i<n;++i){
                 StereoFrame f{};
                 if(data&&!(flags&AUDCLNT_BUFFERFLAGS_SILENT)){
                     auto* p=data+size_t(i)*w->nBlockAlign;f[0]=decode(p,w);f[1]=w->nChannels==2?decode(p+w->wBitsPerSample/8,w):f[0];
                 }
                 if(microphone)f[0]=f[1]=processor.microphone(.5f*(f[0]+f[1]));
+                if(std::abs(f[0])>.00001f||std::abs(f[1])>.00001f)++signal;
                 if(monitor&&(std::abs(f[0])>.005f||std::abs(f[1])>.005f))++stats.non_silent;
                 scratch[i]=f;
             }
             check(s.capture->ReleaseBuffer(n),"Route capture release");
-            if(n)stats.packet(n,flags);
+            if(n)stats.capture_packet(n,flags,pos,signal);
             // A flagged capture packet is still usable. Count discontinuities
             // but don't discard previously queued good samples.
             if(pipe&&n&&!muted)pipe->write(scratch.data(),n);
@@ -184,7 +211,10 @@ std::string route_buffer_json(const RouteBuffer& b){
         <<",\"waiting_frames\":"<<b.waiting<<",\"underruns\":"<<b.underruns<<",\"starts\":"<<b.restarts
         <<",\"consumed_frames\":"<<b.consumed<<",\"intentional_reset_frames\":"<<b.reset_frames
         <<",\"peak_frames\":"<<b.peak<<",\"remaining_frames\":"<<b.count()<<",\"target_frames\":"<<b.target()
-        <<",\"max_packet_frames\":"<<b.max_packet()<<",\"rate_correction_ppm\":"<<number(b.ppm())<<"}";return o.str();
+        <<",\"max_packet_frames\":"<<b.max_packet()<<",\"rate_correction_ppm\":"<<number(b.ppm())
+        <<",\"sparse_source_policy\":"<<(b.sparse()?"true":"false")<<",\"idle_or_long_gap_frames\":"<<b.idle_waiting
+        <<",\"idle_transitions\":"<<b.idle_transitions<<",\"short_burst_starts\":"<<b.short_starts
+        <<",\"priming_or_rebuffer_waiting_frames\":"<<b.rebuffer_waiting<<"}";return o.str();
 }
 }
 std::string virtual_audio_test(const Endpoint& mic,const Endpoint& headphones,const Endpoint& game,const Endpoint& feed,const Endpoint& virtual_mic,int seconds,unsigned gain,LocalRouteControls* controls,VoiceState* voice,void* wake){
@@ -193,7 +223,7 @@ std::string virtual_audio_test(const Endpoint& mic,const Endpoint& headphones,co
         throw std::runtime_error("Select two physical devices and a supported, distinct virtual route");
     LocalRouteControls cli;cli.game_gain=gain;cli.master_gain=100;
     auto& settings=controls?*controls:cli;
-    RouteRun run;RoutePipe game_pipe(4800,1200,2400),mic_pipe(2880,480,1440);
+    RouteRun run;RoutePipe game_pipe(4800,1200,2400,true),mic_pipe(2880,480,1440);
     RouteStats game_stats,mic_stats,hp_stats,feed_stats,monitor_stats;
     std::vector<std::jthread> threads;threads.reserve(5);
     auto launch=[&](const char* label,auto job){
@@ -254,7 +284,7 @@ std::string virtual_audio_test(const Endpoint& mic,const Endpoint& headphones,co
     for(auto& thread:threads)if(thread.joinable())thread.join();
     if(!run.error.empty())throw std::runtime_error(run.error);
     const auto& g=game_pipe.buffer;const auto& m=mic_pipe.buffer;
-    std::ostringstream o;o<<"{\"version\":\"0.5.2\",\"route_workers\":"<<threads.size()
+    std::ostringstream o;o<<"{\"version\":\"0.5.3\",\"route_workers\":"<<threads.size()
         <<",\"game_frames\":"<<game_stats.frames<<",\"physical_mic_frames\":"<<mic_stats.frames
         <<",\"headphones_frames\":"<<hp_stats.frames<<",\"mic_feed_frames\":"<<feed_stats.frames
         <<",\"virtual_mic_monitor_frames\":"<<monitor_stats.frames<<",\"virtual_mic_non_silent_frames\":"<<monitor_stats.non_silent
@@ -266,7 +296,7 @@ std::string virtual_audio_test(const Endpoint& mic,const Endpoint& headphones,co
         <<",\"game_loopback\":"<<game_stats.format<<",\"mic_feed\":"<<feed_stats.format<<",\"virtual_mic\":"<<monitor_stats.format
         <<",\"timing\":{\"game\":"<<game_stats.json()<<",\"microphone\":"<<mic_stats.json()<<",\"headphones\":"<<hp_stats.json()
         <<",\"feed\":"<<feed_stats.json()<<",\"monitor\":"<<monitor_stats.json()<<"}"
-        <<",\"note\":\"Per-endpoint frame rates and missing frames describe software continuity, not acoustic latency. Inactive game loopback may legitimately provide no frames; priming/recovery silence is explicit.\"}";
+        <<",\"note\":\"Per-endpoint frame rates and missing frames describe software continuity, not acoustic latency. Game idle/long gaps and priming are reported separately from short active-stream gaps; no packet position gap proves audible loss by itself.\"}";
     return o.str();
 }
 }
