@@ -1,3 +1,9 @@
+## v0.7.1 — Virtual audio endpoint naming repair (alpha)
+
+- Advertise branded USB product and per-direction physical terminal strings in the user-mode companion; retain existing USB VID/PID, serials, topology, timing, transport and signed driver.
+- Replace the unsupported direct endpoint property-store write with an optional Windows endpoint-description policy call, read back actual names, and log failures from the elevated helper.
+- Accept both old and branded adapter identities, reject ambiguous routes, and preserve existing endpoint IDs. Windows may retain cached labels or append the adapter name; physical validation required.
+
 ## v0.7.0 — Managed virtual audio (alpha)
 
 - PowerMix automatically starts two virtual cables in a windowless companion, with a dedicated Start/Stop virtual audio control. Stopping mixing leaves the devices available; exiting PowerMix closes its private lifetime pipe, even if the app crashes. One bounded recovery attempt follows an unexpected exit; an already running external companion is not taken over.

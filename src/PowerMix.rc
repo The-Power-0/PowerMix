@@ -1,8 +1,8 @@
 #include <windows.h>
 101 ICON "PowerMix.ico"
 1 VERSIONINFO
- FILEVERSION 0,7,0,0
- PRODUCTVERSION 0,7,0,0
+ FILEVERSION 0,7,1,0
+ PRODUCTVERSION 0,7,1,0
  FILEFLAGSMASK 0x3fL
  FILEOS VOS_NT_WINDOWS32
  FILETYPE VFT_APP
@@ -13,9 +13,9 @@ BEGIN
   BEGIN
    VALUE "CompanyName", "The-Power-0"
    VALUE "FileDescription", "PowerMix LAN Voice"
-   VALUE "FileVersion", "0.7.0"
+   VALUE "FileVersion", "0.7.1"
    VALUE "ProductName", "PowerMix"
-   VALUE "ProductVersion", "0.7.0"
+   VALUE "ProductVersion", "0.7.1"
   END
  END
  BLOCK "VarFileInfo"

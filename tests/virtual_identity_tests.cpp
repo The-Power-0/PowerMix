@@ -13,5 +13,10 @@ int main(){
     eps.push_back(game);if(unique_cable(eps,CableRole::game))return 3;
     game.adapter.clear();if(cable_role(game)!=CableRole::game)return 4;
     game.name="PowerMix Headphones";if(cable_role(game)!=CableRole::none)return 5;
+    game.adapter="PowerMix Headphones";game.name="Speakers (PowerMix Headphones)";game.description="PowerMix Headphones";
+    if(cable_role(game)!=CableRole::game || !branded_endpoint(game))return 6;
+    mic.adapter="PowerMix Microphone";mic.name="Microphone (PowerMix Microphone)";
+    if(cable_role(mic)!=CableRole::microphone)return 7;
+    if(cable_role(physical)!=CableRole::none)return 8;
     std::cout<<"Virtual endpoint identity and ambiguity tests passed.\n";
 }

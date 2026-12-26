@@ -221,6 +221,8 @@ std::vector<Endpoint> endpoints(){
             PropVariantClear(&v);
             if(props && SUCCEEDED(props->GetValue(PKEY_DeviceInterface_FriendlyName,&v)) && v.vt==VT_LPWSTR && v.pwszVal)ep.adapter=utf8(v.pwszVal);
             PropVariantClear(&v);
+            if(props && SUCCEEDED(props->GetValue(PKEY_Device_DeviceDesc,&v)) && v.vt==VT_LPWSTR && v.pwszVal)ep.description=utf8(v.pwszVal);
+            PropVariantClear(&v);
             if(ep.name.empty())ep.name="Unnamed endpoint";
             const char* roles[]={"console","multimedia","communications"};
             for(size_t k=0;k<3;k++)if(defaults[k]==ep.id){if(!ep.roles.empty())ep.roles+=", ";ep.roles+=roles[k];}
@@ -229,33 +231,54 @@ std::vector<Endpoint> endpoints(){
     }
     return out;
 }
-// Called only by the elevated companion after its verified local attach operation.
+// The public IMMDevice property store is read-only for endpoint naming.
+namespace {
+// Windows audio policy interface, version-qualified; optional and unsupported.
+// No default-device, format, visibility or processing settings are changed.
+MIDL_INTERFACE("f8679f50-850a-41cf-9c72-430f290290c8")
+EndpointNamingPolicy : public IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE GetMixFormat(PCWSTR,WAVEFORMATEX**) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetDeviceFormat(PCWSTR,BOOL,WAVEFORMATEX**) = 0;
+    virtual HRESULT STDMETHODCALLTYPE ResetDeviceFormat(PCWSTR) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetDeviceFormat(PCWSTR,WAVEFORMATEX*,WAVEFORMATEX*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetProcessingPeriod(PCWSTR,BOOL,REFERENCE_TIME*,REFERENCE_TIME*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetProcessingPeriod(PCWSTR,REFERENCE_TIME*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetShareMode(PCWSTR,void*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetShareMode(PCWSTR,void*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetPropertyValue(PCWSTR,BOOL,const PROPERTYKEY&,PROPVARIANT*) = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetPropertyValue(PCWSTR,BOOL,const PROPERTYKEY&,PROPVARIANT*) = 0;
+};
+const CLSID policy_class={0x870af99c,0x171d,0x4f9e,{0xaf,0x0d,0xe6,0x3d,0xf4,0x0c,0x2b,0xc9}};
+}
 bool brand_virtual_endpoints(){
-    auto en=enumerator();
+    ComPtr<EndpointNamingPolicy> policy;
+    HRESULT policy_hr=CoCreateInstance(policy_class,nullptr,CLSCTX_ALL,IID_PPV_ARGS(policy.GetAddressOf()));
+    if(FAILED(policy_hr)) std::cerr<<"Endpoint naming policy unavailable: "<<hrstr(policy_hr)<<"\n";
     for(int attempt=0;attempt<40;++attempt){
         auto eps=endpoints();bool complete=true;
         for(auto role:cable_roles){auto ep=unique_cable(eps,role);if(!ep || ep->adapter.empty()){complete=false;break;}}
         if(!complete){std::this_thread::sleep_for(std::chrono::milliseconds(250));continue;}
-        bool ok=true;
         for(auto role:cable_roles){
             auto ep=unique_cable(eps,role);
-            if(branded_endpoint(*ep))continue;
-            ComPtr<IMMDevice> dev;ComPtr<IPropertyStore> props;
-            HRESULT hr=en->GetDevice(ep->id.c_str(),dev.GetAddressOf());
-            if(SUCCEEDED(hr))hr=dev->OpenPropertyStore(STGM_READWRITE,props.GetAddressOf());
-            if(SUCCEEDED(hr)){
-                std::string ascii=cable_label(role);std::wstring label(ascii.begin(),ascii.end());
-                PROPVARIANT value{};value.vt=VT_LPWSTR;value.pwszVal=label.data();
-                // FriendlyName is the Windows endpoint label; never change the underlying adapter identity.
-                hr=props->SetValue(PKEY_Device_FriendlyName,value);
-                if(SUCCEEDED(hr))hr=props->Commit();
-            }
-            if(FAILED(hr)){ok=false;std::cerr<<"Endpoint branding failed: "<<hrstr(hr)<<"\n";}
+            if(branded_endpoint(*ep)||!policy)continue;
+            std::string ascii=cable_label(role);std::wstring label(ascii.begin(),ascii.end());
+            PROPVARIANT value{};value.vt=VT_LPWSTR;value.pwszVal=label.data();
+            // DeviceDesc is the user-editable name shown by Windows Sound Settings.
+            // FriendlyName may be synthesized from DeviceDesc and the adapter name.
+            HRESULT hr=policy->SetPropertyValue(ep->id.c_str(),FALSE,PKEY_Device_DeviceDesc,&value);
+            std::cerr<<ascii<<" description: "<<hrstr(hr)<<"\n";
         }
-        auto verified=endpoints();
-        for(auto role:cable_roles){auto ep=unique_cable(verified,role);if(!ep||!branded_endpoint(*ep))ok=false;}
-        return ok;
+        // Re-read newly opened property stores; success requires reported names.
+        for(int verify=0;verify<8;++verify){
+            auto verified=endpoints();bool ok=true;
+            for(auto role:cable_roles){auto ep=unique_cable(verified,role);if(!ep||!branded_endpoint(*ep))ok=false;}
+            if(ok)return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        }
+        std::cerr<<"Endpoint names not confirmed; original routes remain available.\n";
+        return false;
     }
+    std::cerr<<"Unique active virtual endpoint pairs not present before timeout.\n";
     return false;
 }
 std::string scan_audio(const std::vector<Endpoint>& list){

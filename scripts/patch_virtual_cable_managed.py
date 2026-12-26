@@ -102,6 +102,8 @@ func brandManagedEndpoints(logger *log.Logger) {
     helper := filepath.Join(root,"PowerMix.exe")
     cmd := exec.Command(helper,"--brand-endpoints")
     cmd.Dir = root
+    cmd.Stdout = logger.Writer()
+    cmd.Stderr = logger.Writer()
     hideCommandWindow(cmd)
     // The helper has a bounded endpoint discovery loop. Do not block shutdown indefinitely.
     finished := make(chan error,1)
