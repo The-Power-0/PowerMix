@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       sign_private:
-        description: Sign and publish 0.5.3 alpha using the private The-Power-0 certificate
+        description: Sign and publish 0.5.4 alpha using the private The-Power-0 certificate
         type: boolean
         default: false
 permissions:
@@ -26,7 +26,7 @@ jobs:
         run: ctest --test-dir build -C Release --output-on-failure
       - name: Sign PowerMix application binaries
         timeout-minutes: 4
-        if: github.repository == 'The-Power-0/PowerMix' && github.ref == 'refs/heads/development/mixamp-release' && ((github.event_name == 'workflow_dispatch' && inputs.sign_private) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[publish-signed-0.5.3]')))
+        if: github.repository == 'The-Power-0/PowerMix' && github.ref == 'refs/heads/development/mixamp-release' && ((github.event_name == 'workflow_dispatch' && inputs.sign_private) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[publish-signed-0.5.4]')))
         shell: pwsh
         env:
           THE_POWER_WINDOWS_SIGNING_PFX_BASE64: ${{ secrets.THE_POWER_WINDOWS_SIGNING_PFX_BASE64 }}
@@ -42,7 +42,7 @@ jobs:
           Get-FileHash dist/PowerMix.exe -Algorithm SHA256 | Format-List | Out-File dist/SHA256.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: PowerMix-v0.5.3-windows-x64
+          name: PowerMix-v0.5.4-windows-x64
           path: dist/
           if-no-files-found: error
       - name: Package experimental local UI
@@ -54,7 +54,7 @@ jobs:
             Get-FileHash ui-dist/PowerMixLocalUI.exe -Algorithm SHA256 | Format-List | Out-File ui-dist/SHA256.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: PowerMix-v0.5.3-desktop-experimental
+          name: PowerMix-v0.5.4-desktop-experimental
           path: ui-dist/
           if-no-files-found: error
 
@@ -66,7 +66,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: PowerMix-v0.5.3-windows-x64
+          name: PowerMix-v0.5.4-windows-x64
           path: bundle
       - uses: actions/download-artifact@v4
         with:
@@ -90,7 +90,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: PowerMix-v0.5.3-windows-x64
+          name: PowerMix-v0.5.4-windows-x64
           path: setup-input
       - uses: actions/download-artifact@v4
         with:
@@ -106,56 +106,56 @@ jobs:
           if (-not (Test-Path $iscc)) { throw 'Inno Setup compiler missing on hosted runner' }
           & $iscc installer/PowerMix.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed: $LASTEXITCODE" }
-          $setup = 'installer-dist/PowerMix-0.5.3-alpha-Setup-x64.exe'
+          $setup = 'installer-dist/PowerMix-0.5.4-alpha-Setup-x64.exe'
           if (-not (Test-Path $setup)) { throw 'Expected setup output missing' }
       - name: Sign PowerMix installer
         timeout-minutes: 4
-        if: github.repository == 'The-Power-0/PowerMix' && github.ref == 'refs/heads/development/mixamp-release' && ((github.event_name == 'workflow_dispatch' && inputs.sign_private) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[publish-signed-0.5.3]')))
+        if: github.repository == 'The-Power-0/PowerMix' && github.ref == 'refs/heads/development/mixamp-release' && ((github.event_name == 'workflow_dispatch' && inputs.sign_private) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[publish-signed-0.5.4]')))
         shell: pwsh
         env:
           THE_POWER_WINDOWS_SIGNING_PFX_BASE64: ${{ secrets.THE_POWER_WINDOWS_SIGNING_PFX_BASE64 }}
           THE_POWER_WINDOWS_SIGNING_PFX_PASSWORD: ${{ secrets.THE_POWER_WINDOWS_SIGNING_PFX_PASSWORD }}
           THE_POWER_WINDOWS_SIGNING_CERT_SHA256: ${{ secrets.THE_POWER_WINDOWS_SIGNING_CERT_SHA256 }}
-        run: ./scripts/Sign-PowerMix.ps1 -Paths installer-dist/PowerMix-0.5.3-alpha-Setup-x64.exe -PublicCertificate installer-dist/The-Power-0-Windows.cer
+        run: ./scripts/Sign-PowerMix.ps1 -Paths installer-dist/PowerMix-0.5.4-alpha-Setup-x64.exe -PublicCertificate installer-dist/The-Power-0-Windows.cer
       - name: Hash final installer
         shell: pwsh
         run: |
-          $file = 'PowerMix-0.5.3-alpha-Setup-x64.exe'
+          $file = 'PowerMix-0.5.4-alpha-Setup-x64.exe'
           $hash = (Get-FileHash "installer-dist/$file" -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $file" | Set-Content installer-dist/SHA256.txt -Encoding ascii
       - uses: actions/upload-artifact@v4
         with:
-          name: PowerMix-v0.5.3-alpha-installer-x64
+          name: PowerMix-v0.5.4-alpha-installer-x64
           path: installer-dist/
           if-no-files-found: error
 
 
   publish-signed-alpha:
-    if: github.repository == 'The-Power-0/PowerMix' && github.ref == 'refs/heads/development/mixamp-release' && ((github.event_name == 'workflow_dispatch' && inputs.sign_private) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[publish-signed-0.5.3]')))
+    if: github.repository == 'The-Power-0/PowerMix' && github.ref == 'refs/heads/development/mixamp-release' && ((github.event_name == 'workflow_dispatch' && inputs.sign_private) || (github.event_name == 'push' && contains(github.event.head_commit.message, '[publish-signed-0.5.4]')))
     needs: [build, virtual-cables-companion, experimental-bundle, installer]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
     concurrency:
-      group: powermix-0.5.3-alpha-release
+      group: powermix-0.5.4-alpha-release
       cancel-in-progress: false
     env:
       GH_TOKEN: ${{ github.token }}
       REPO: ${{ github.repository }}
-      TAG: v0.5.3-alpha
+      TAG: v0.5.4-alpha
       EXPECTED_CERT_SHA256: ${{ secrets.THE_POWER_WINDOWS_SIGNING_CERT_SHA256 }}
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: PowerMix-v0.5.3-alpha-installer-x64
+          name: PowerMix-v0.5.4-alpha-installer-x64
           path: release
       - name: Gate and publish verified private-signed alpha
         shell: bash
         run: |
           set -euo pipefail
           cd release
-          test -f PowerMix-0.5.3-alpha-Setup-x64.exe
+          test -f PowerMix-0.5.4-alpha-Setup-x64.exe
           test -f The-Power-0-Windows.cer
           test -f SHA256.txt
           [[ "$EXPECTED_CERT_SHA256" =~ ^[[:xdigit:]]{64}$ ]]
@@ -168,12 +168,12 @@ jobs:
             exit 1
           fi
           cat > notes.md <<'EOF'
-          ## PowerMix 0.5.3 alpha — privately signed Windows x64
-          Transient-preservation hotfix for the reported gunshot-tail cuts in 0.5.2. The game route now drains short sub-target bursts after a bounded deadline, distinguishes idle/long packet gaps from short active-stream starvation, and resets the adaptive target after idle. No synthetic repeated game tails or game fade-in attenuation; the physical and LAN voice paths, USB/IP driver and mic-feed buffering remain unchanged. Added silent-packet, packet-gap and device-position diagnostics plus deterministic isolated transient, repeated burst, drift and active-starvation regression cases. This is a software-side fix; actual CS2 sound quality and virtual source integrity still require testing. The shared The-Power-0 **self-signed** Authenticode certificate signs PowerMix.exe, PowerMixLocalUI.exe and Setup. This is an internal testing prerelease, not a publicly trusted signing identity. No Windows security mode changes are required; the certificate is not installed or trusted automatically. SmartScreen may still warn. Independently verify the public certificate fingerprint before considering trust on a test machine.
+          ## PowerMix 0.5.4 alpha — privately signed Windows x64
+          Transport clock and continuous-source hotfix for residual game audio cuts. The pinned Virtual Cables companion has a bounded, anchored isochronous scheduler that does not compound ordinary host submission jitter; independent endpoint chains preserve audio URB ordering. A silent shared-mode game render worker maintains the normal game endpoint clock through quiet periods. No alternate capture setting or configuration change is required. Existing physical exclusive periods and LAN voice protocol remain unchanged. Synthetic timing/ordering and route tests must pass. Real Windows CS2 playback and virtual microphone stability are not yet validated. The shared The-Power-0 **self-signed** Authenticode certificate signs PowerMix.exe, PowerMixLocalUI.exe and Setup. This is an internal testing prerelease, not a publicly trusted signing identity. No Windows security mode changes are required; the certificate is not installed or trusted automatically. SmartScreen may still warn. Independently verify the public certificate fingerprint before considering trust on a test machine.
 
           The installer retains pinned USB/IP 0.9.8.1 download, hash and vendor Authenticode checks, healthy dependency detection and explicit repair. The upstream USB/IP signature is unchanged. The companion and Inno uninstaller are not signed by our certificate. Actual Windows installation, dependency skip/repair, microphone isolation, combined CS2/LAN voice latency and sustained gameplay remain unvalidated. LAN voice is plaintext on trusted private networks only.
 
           The CI build, automated tests, dependency signature preflight and timestamped PowerMix application/installer signature verification must pass before this release can publish.
           EOF
           printf '\n[CI build](https://github.com/%s/actions/runs/%s)\n' "$REPO" "$GITHUB_RUN_ID" >> notes.md
-          gh release create "$TAG" PowerMix-0.5.3-alpha-Setup-x64.exe SHA256.txt The-Power-0-Windows.cer Certificate-SHA256.txt --repo "$REPO" --target "$GITHUB_SHA" --title "PowerMix 0.5.3 Alpha (private signing)" --prerelease --notes-file notes.md
+          gh release create "$TAG" PowerMix-0.5.4-alpha-Setup-x64.exe SHA256.txt The-Power-0-Windows.cer Certificate-SHA256.txt --repo "$REPO" --target "$GITHUB_SHA" --title "PowerMix 0.5.4 Alpha (private signing)" --prerelease --notes-file notes.md

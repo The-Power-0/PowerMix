@@ -206,6 +206,28 @@ void route_render(Stream& s,RouteRun& run,RouteStats& stats,RoutePipe& pipe,Loca
     }
     stats.finish();s.stop();
 }
+// Maintain an active ordinary shared render session on the game cable.
+// These are digital zero samples, mixed by Windows with the game's own audio.
+// Keeping the endpoint clock running across quiet intervals avoids power/
+// stream transitions and lets loopback see a contiguous source timeline.
+void route_game_keepalive(Stream& s,RouteRun& run,RouteStats& stats){
+    if(s.exclusive||s.fmt()->nSamplesPerSec!=48000||!bridge_format(s.fmt()))throw std::runtime_error("Game keepalive requires shared 48 kHz stereo");
+    Mmcss priority;voice_high_priority(priority);
+    if(!run.start(s,stats))return;
+    while(!run.stop.load()){
+        run.wait(s,stats,false);
+        if(run.stop.load())break;
+        UINT32 padding=0;check(s.client->GetCurrentPadding(&padding),"Game keepalive padding");
+        if(padding>s.frames)throw std::runtime_error("Unexpected game keepalive padding");
+        const UINT32 n=s.frames-padding;
+        if(!n){run.check_progress(stats);continue;}
+        BYTE* data=nullptr;check(s.render->GetBuffer(n,&data),"Game keepalive buffer");
+        std::memset(data,0,size_t(n)*s.fmt()->nBlockAlign);
+        check(s.render->ReleaseBuffer(n,0),"Game keepalive release");stats.packet(n);
+    }
+    stats.finish();s.stop();
+}
+
 std::string route_buffer_json(const RouteBuffer& b){
     std::ostringstream o;o<<"{\"dropped_frames\":"<<b.dropped<<",\"missing_frames\":"<<b.missing
         <<",\"waiting_frames\":"<<b.waiting<<",\"underruns\":"<<b.underruns<<",\"starts\":"<<b.restarts
@@ -224,8 +246,8 @@ std::string virtual_audio_test(const Endpoint& mic,const Endpoint& headphones,co
     LocalRouteControls cli;cli.game_gain=gain;cli.master_gain=100;
     auto& settings=controls?*controls:cli;
     RouteRun run;RoutePipe game_pipe(4800,1200,2400,true),mic_pipe(2880,480,1440);
-    RouteStats game_stats,mic_stats,hp_stats,feed_stats,monitor_stats;
-    std::vector<std::jthread> threads;threads.reserve(5);
+    RouteStats game_stats,keepalive_stats,mic_stats,hp_stats,feed_stats,monitor_stats;
+    std::vector<std::jthread> threads;threads.reserve(6);
     auto launch=[&](const char* label,auto job){
         threads.emplace_back([&,label,job]{
             try{WorkerCom com;job();}
@@ -236,6 +258,7 @@ std::string virtual_audio_test(const Endpoint& mic,const Endpoint& headphones,co
     struct ReadyReset{LocalRouteControls* c;~ReadyReset(){if(c){c->ready=false;c->connected=false;}}} reset{controls};
     try{
         launch("Game loopback",[&]{auto s=open_pm_virtual(game,true);route_capture(*s,run,game_stats,&game_pipe,settings,false,false,nullptr,nullptr);});
+        launch("Game endpoint clock",[&]{auto s=open_pm_virtual(game,false);route_game_keepalive(*s,run,keepalive_stats);});
         launch("Physical microphone",[&]{
             auto capabilities=survey(mic);auto s=open_exclusive(mic,best_low_format(capabilities,true,48000),std::max<REFERENCE_TIME>(capabilities.minimum,30000),false);
             route_capture(*s,run,mic_stats,&mic_pipe,settings,true,false,voice,static_cast<HANDLE>(wake));
@@ -284,7 +307,8 @@ std::string virtual_audio_test(const Endpoint& mic,const Endpoint& headphones,co
     for(auto& thread:threads)if(thread.joinable())thread.join();
     if(!run.error.empty())throw std::runtime_error(run.error);
     const auto& g=game_pipe.buffer;const auto& m=mic_pipe.buffer;
-    std::ostringstream o;o<<"{\"version\":\"0.5.3\",\"route_workers\":"<<threads.size()
+    std::ostringstream o;o<<"{\"version\":\"0.5.4\",\"route_workers\":"<<threads.size()
+        <<",\"game_source\":\"wasapi_loopback_with_silent_keepalive\",\"game_keepalive_frames\":"<<keepalive_stats.frames
         <<",\"game_frames\":"<<game_stats.frames<<",\"physical_mic_frames\":"<<mic_stats.frames
         <<",\"headphones_frames\":"<<hp_stats.frames<<",\"mic_feed_frames\":"<<feed_stats.frames
         <<",\"virtual_mic_monitor_frames\":"<<monitor_stats.frames<<",\"virtual_mic_non_silent_frames\":"<<monitor_stats.non_silent
@@ -294,7 +318,7 @@ std::string virtual_audio_test(const Endpoint& mic,const Endpoint& headphones,co
         <<",\"game_buffer\":"<<route_buffer_json(g)<<",\"mic_buffer\":"<<route_buffer_json(m)
         <<",\"physical_mic\":"<<mic_stats.format<<",\"physical_headphones\":"<<hp_stats.format
         <<",\"game_loopback\":"<<game_stats.format<<",\"mic_feed\":"<<feed_stats.format<<",\"virtual_mic\":"<<monitor_stats.format
-        <<",\"timing\":{\"game\":"<<game_stats.json()<<",\"microphone\":"<<mic_stats.json()<<",\"headphones\":"<<hp_stats.json()
+        <<",\"timing\":{\"game\":"<<game_stats.json()<<",\"game_keepalive\":"<<keepalive_stats.json()<<",\"microphone\":"<<mic_stats.json()<<",\"headphones\":"<<hp_stats.json()
         <<",\"feed\":"<<feed_stats.json()<<",\"monitor\":"<<monitor_stats.json()<<"}"
         <<",\"note\":\"Per-endpoint frame rates and missing frames describe software continuity, not acoustic latency. Game idle/long gaps and priming are reported separately from short active-stream gaps; no packet position gap proves audible loss by itself.\"}";
     return o.str();

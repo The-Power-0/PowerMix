@@ -8,6 +8,11 @@ jobs:
   companion:
     runs-on: windows-latest
     steps:
+      - name: Check out PowerMix timing patch
+        uses: actions/checkout@v4
+        with:
+          path: powermix
+          persist-credentials: false
       - name: Check out pinned companion source
         uses: actions/checkout@v4
         with:
@@ -59,6 +64,9 @@ jobs:
           $source = [regex]::Replace($source, $pattern, $replacement + "`n")
           $source = $source.Replace('"syscall"', '"syscall"' + "`n" + '"unsafe"')
           [IO.File]::WriteAllText($path, $source, [Text.UTF8Encoding]::new($false))
+      - name: Patch virtual audio clock and endpoint ordering
+        shell: pwsh
+        run: python powermix/scripts/patch_virtual_cable_timing.py virtual-cables/src/internal/usbip
       - uses: actions/setup-go@v5
         with:
           cache: false

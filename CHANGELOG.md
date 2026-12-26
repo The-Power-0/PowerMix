@@ -1,3 +1,7 @@
+## 0.5.4 — Virtual transport timing and continuous source
+- Patch pinned USB/IP companion to keep isochronous deadline phase across ordinary host jitter and order requests within each endpoint, with bounded re-anchor after a stall. No upstream kernel driver modification.
+- Add shared-mode digital-zero game endpoint keepalive while routing; no GUI setting, no game input modification, exclusive headset periods and LAN voice unchanged. Report keepalive frame progression. Hardware validation pending.
+
 ## 0.5.3 — Game transient and silence handling
 - Game-only sparse-source playout: bounded short-burst deadline, drain received samples, reset adaptive target on idle, classify short active gaps on packet return instead of treating silence as starvation. No repeated tail or game fade-in; preserve continuous drift correction. No change to physical audio or LAN voice paths.
 - Add tests for isolated 10 ms stereo transients including quiet tails, repeated short bursts, active starvation and continuous ±1000 ppm drift. Add source packet-gap, silence and position diagnostics. Hardware validation pending; upstream lost frames cannot be reconstructed.
