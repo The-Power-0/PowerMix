@@ -21,16 +21,34 @@ struct COM {
     COM(){if(FAILED(hr))throw std::runtime_error("COM initialization failed");}
     ~COM(){CoUninitialize();}
 };
+bool start_bundled_virtual_cables() {
+    static HANDLE owned = nullptr;
+    if (owned && WaitForSingleObject(owned, 0) != WAIT_OBJECT_0) { std::wcout << L"Companion started by this PowerMix instance is still running.\n"; return false; }
+    if (owned) { CloseHandle(owned); owned = nullptr; }
+    wchar_t module[32768]{};
+    DWORD n = GetModuleFileNameW(nullptr, module, 32768);
+    if (!n || n >= 32768) { std::wcout << L"Cannot locate PowerMix executable.\n"; return false; }
+    auto exe = std::filesystem::path(module).parent_path() / L"virtual-cables" / L"virtualcables.exe";
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(exe, ec)) { std::wcout << L"Bundled companion not found.\n"; return false; }
+    STARTUPINFOW si{}; si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(exe.c_str(), nullptr, nullptr, nullptr, FALSE, CREATE_NEW_CONSOLE, nullptr, exe.parent_path().c_str(), &si, &pi)) { std::wcout << L"Companion launch failed: " << GetLastError() << L"\n"; return false; }
+    CloseHandle(pi.hThread);
+    owned = pi.hProcess;
+    return true;
+}
+
 void banner(){
     HANDLE h=GetStdHandle(STD_OUTPUT_HANDLE);CONSOLE_SCREEN_BUFFER_INFO c{};
     bool console=GetConsoleScreenBufferInfo(h,&c)!=0;
     if(console)SetConsoleTextAttribute(h,FOREGROUND_RED|FOREGROUND_INTENSITY);
-    std::cout<<"POWERMIX  |  LAN VOICE + AUDIO LAB  v0.3.0\n";
+    std::cout<<"POWERMIX  |  LAN VOICE + AUDIO LAB  v0.5.6\n";
     if(console)SetConsoleTextAttribute(h,c.wAttributes);
     std::cout<<"Measure first. Optimize second.\n\n";
 }
 void help(){
-    std::cout<<"PowerMix 0.3.0 - native Windows LAN voice and audio diagnostics\n"
+    std::cout<<"PowerMix 0.5.6 - native Windows LAN voice and audio diagnostics\n"
              <<"  PowerMix.exe                 Interactive diagnostic menu\n"
              <<"  PowerMix.exe --voice MIC HEADPHONES LOCAL_IPV4 PEER_IPV4 [SECONDS; 0 = persistent] [--stable] --talk  LAN voice\n"
              <<"  PowerMix.exe --scan          Query all active audio endpoints (no streams)\n"
@@ -122,7 +140,7 @@ void report(const std::string& kind,const std::string& data) {
     auto sub=std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count()%1000;
     std::ostringstream name;name<<"PowerMix-report-"<<kind<<"-"<<std::put_time(&utc,"%Y%m%dT%H%M%S")<<"-"<<sub<<"Z.json";
     std::ostringstream date;date<<std::put_time(&utc,"%Y-%m-%dT%H:%M:%SZ");
-    auto json=pretty("{\"version\":\"0.3.0\",\"kind\":"+pm::q(kind)+",\"utc\":"+pm::q(date.str())+",\"result\":"+data+"}");
+    auto json=pretty("{\"version\":\"0.5.6\",\"kind\":"+pm::q(kind)+",\"utc\":"+pm::q(date.str())+",\"result\":"+data+"}");
     std::cout<<json<<"\n";
     std::ofstream out(name.str(),std::ios::binary);
     if(!out)throw std::runtime_error("Unable to write report in current folder");
@@ -162,7 +180,7 @@ void advanced(const pm::Endpoint& mic,const pm::Endpoint& headphones,int seconds
 void menu() {
     for(;;) {
         std::cout<<"\n1  Scan audio devices\n2  Test a selected audio device\n3  Listen for LAN benchmark\n"
-                 <<"4  Send LAN benchmark\n5  Analyze stereo acoustic recording\n6  Advanced mic + headphones (exclusive and shared)\n7  Experimental VB-Cable game bridge + mic (optional)\n8  Exclusive latency tuning\n9  Low-level timer audio lab\n10 Kernel Streaming topology + WaveRT probe (recommended)\n11 Scheduling and driver clock lab\n12 Final audio validation lab (experimental)\n13 Local acoustic chirp calibration (optional, audible)\n14 LIVE LAN VOICE (experimental)\n15 PowerMix virtual endpoint routing (driver required, local only)\n0  Exit\n";
+                 <<"4  Send LAN benchmark\n5  Analyze stereo acoustic recording\n6  Advanced mic + headphones (exclusive and shared)\n7  Experimental VB-Cable game bridge + mic (optional)\n8  Exclusive latency tuning\n9  Low-level timer audio lab\n10 Kernel Streaming topology + WaveRT probe (recommended)\n11 Scheduling and driver clock lab\n12 Final audio validation lab (experimental)\n13 Local acoustic chirp calibration (optional, audible)\n14 LIVE LAN VOICE (experimental)\n15 USB/IP virtual endpoint routing (local only)\n0  Exit\n";
         try {
             auto choice=ask(L"Select: ");
             if(choice==L"0")return;
@@ -209,15 +227,28 @@ void menu() {
             }
             else if(choice==L"15"){
                 auto eps=pm::endpoints();list_audio(eps);
-                unsigned virtual_count=0;for(const auto& ep:eps)if(ep.name.find("PowerMix")!=std::string::npos)++virtual_count;
-                if(virtual_count<3){std::cout<<"PowerMix driver endpoints not found. Do not select VB-Cable. See driver README.\n";continue;}
+
+                auto unique=[&](const char* name,bool capture)->const pm::Endpoint* {const pm::Endpoint* found=nullptr;for(const auto& ep:eps)if(ep.name==name && ep.capture==capture){if(found)return nullptr;found=&ep;}return found;};
+                const auto* vc_game=unique("Speakers (Virtual Cable 01)",false);
+                const auto* vc_feed=unique("Speakers (Virtual Cable 02)",false);
+                const auto* vc_mic=unique("Microphone (Virtual Cable 02)",true);
+                if(!vc_game || !vc_feed || !vc_mic){
+                    std::cout<<"Virtual Cables 01/02 endpoints missing or ambiguous; restore their original names and retry.\n";
+                    bool any_vc=false;
+                    for(const auto& ep:eps) if(ep.name.find("Virtual Cable ")!=std::string::npos) any_vc=true;
+                    if(!any_vc){
+                        std::wcout<<L"Experimental: USBip must already be installed. Starting the companion may request elevation and change Windows audio defaults. Do not start if it is already running. PowerMix does not install or stop it. Do not use the companion's driver download.\n";
+                        if(ask(L"Type START to open the bundled companion, or Enter to cancel: ")==L"START" && start_bundled_virtual_cables()) std::wcout<<L"Wait for devices, then choose option 15 again. Close the companion yourself when done.\n";
+                    }
+                    continue;
+                }
                 const auto& mic=select_endpoint(eps,L"Physical headset mic number: ",true);
                 const auto& hp=select_endpoint(eps,L"Physical headphones number: ",false);
-                const auto& game=select_endpoint(eps,L"PowerMix Game playback number: ",false);
-                const auto& feed=select_endpoint(eps,L"PowerMix Mic Feed playback number (internal): ",false);
-                const auto& vmic=select_endpoint(eps,L"PowerMix Microphone capture number: ",true);
+                const auto& game=*vc_game;
+                const auto& feed=*vc_feed;
+                const auto& vmic=*vc_mic;
                 auto sec=ask(L"Test seconds [120; max 600]: ");auto gain=ask(L"Game volume percent [20]: ");
-                std::cout<<"Set CS2 or a local player output to PowerMix Game and recording app input to PowerMix Microphone. Never set Mic Feed as default or as game output. No LAN voice in this isolated test. Physical mic and headphones exclusively opened; microphone will be accessible to apps selecting PowerMix Microphone. Lower volume.\n";
+            std::cout<<"Set game output to "<<game.name<<" and recording input to "<<vmic.name<<". Never use "<<feed.name<<" as default or game output. Physical devices are opened exclusively; the virtual mic is accessible to apps. Lower volume.\n";
                 if(ask(L"Type ROUTE to begin: ")==L"ROUTE")report("virtual-route",pm::virtual_audio_test(mic,hp,game,feed,vmic,sec.empty()?120:bounded(sec,10,600),gain.empty()?20:unsigned(bounded(gain,0,100))));
             }
             else if(choice==L"14"){

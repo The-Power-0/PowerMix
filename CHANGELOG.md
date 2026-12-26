@@ -1,3 +1,36 @@
+## 0.5.6 — PowerMix branding
+- Approved vector logo and emblem; branded desktop header, Windows executable and installer icons.
+- No changes to audio processing, endpoint routing, LAN voice or driver dependency handling. Windows visual and hardware validation pending.
+
+## 0.5.5 — Native desktop refresh
+- New dark device setup and mixer panels, automatic unique virtual-route mapping, unified Start/Stop, live game/chat/output/microphone peaks, and report folder access.
+- Preserve 0.5.4 timing, exclusive routing, consent and dependency behavior; peak telemetry uses relaxed atomic block maxima. Save report on exit of an active successful session. Windows visual and in-game validation pending.
+
+## 0.5.4 — Virtual transport timing and continuous source
+- Patch pinned USB/IP companion to keep isochronous deadline phase across ordinary host jitter and order requests within each endpoint, with bounded re-anchor after a stall. No upstream kernel driver modification.
+- Add shared-mode digital-zero game endpoint keepalive while routing; no GUI setting, no game input modification, exclusive headset periods and LAN voice unchanged. Report keepalive frame progression. Hardware validation pending.
+
+## 0.5.3 — Game transient and silence handling
+- Game-only sparse-source playout: bounded short-burst deadline, drain received samples, reset adaptive target on idle, classify short active gaps on packet return instead of treating silence as starvation. No repeated tail or game fade-in; preserve continuous drift correction. No change to physical audio or LAN voice paths.
+- Add tests for isolated 10 ms stereo transients including quiet tails, repeated short bursts, active starvation and continuous ±1000 ppm drift. Add source packet-gap, silence and position diagnostics. Hardware validation pending; upstream lost frames cannot be reconstructed.
+
+## 0.5.2 — Audio continuity hotfix
+- Split the physical capture/render, virtual loopback and virtual mic feed into independent MMCSS workers; retain isolated LAN network worker and microphone-only transmit.
+- Use bounded packet-aware adaptive buffering and fractional rate correction, without trimming to two render periods or clearing good audio on discontinuity flags. Feed uses padding-aware shared rendering; physical I/O retains exclusive periods.
+- Add synthetic burst, drift, re-prime and capacity tests; report endpoint elapsed time, effective rates, maximum packet/event gap, queue occupancy, underrun and startup silence. Hardware validation pending.
+
+## 0.5.1 — Private-signing release candidate
+- Retire experimental first-party kernel driver; keep existing USB/IP installer / Virtual Cables path.
+- Require timestamped shared The-Power-0 private Authenticode signatures on PowerMix CLI, GUI and setup before publishing this prerelease. The companion and uninstaller remain unsigned by our certificate. No audio engine changes or new live validation.
+
+## 0.5.0 — Native desktop setup alpha
+- Installer with pinned USB/IP download, SHA-256 and Authenticode fail-closed gate, healthy signed dependency detection and explicit repair, restart handling, bundled companion and dependency preparation GUI.
+- Production signatures for PowerMix itself and end-to-end Windows validation remain out of scope of this alpha.
+
+## 0.4.0 — Integrated MixAmp alpha
+- Preserve Skydive experimental branches; add combined game/LAN voice and microphone route, independent smoothed levels, desktop controls and audited release gates.
+- No Windows runtime qualification or automatic dependency installation yet.
+
 # Changelog
 
 ## 0.3.0 — Virtual audio driver foundation

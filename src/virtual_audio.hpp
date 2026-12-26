@@ -1,6 +1,11 @@
 #pragma once
 #include "audio.hpp"
+#include <atomic>
+#include "voice_prefs.hpp"
 namespace pm {
-// Only the first-party virtual endpoint path; the LAN engine is unchanged.
-std::string virtual_audio_test(const Endpoint& mic,const Endpoint& headphones,const Endpoint& game,const Endpoint& feed,const Endpoint& virtual_mic,int seconds,unsigned gain);
+struct LocalRouteControls { std::atomic<unsigned> game_peak{0}, chat_peak{0}, output_peak{0}, mic_peak{0}; std::atomic<unsigned> mic_gain{100}; std::atomic<unsigned> game_gain{100}, chat_gain{100}, master_gain{75}; std::atomic<bool> muted{false}; std::atomic<bool> stop{false}, ready{false}, connected{false}; };
+struct VoiceState;
+// Local-only diagnostic, or combined route with an optional peer state.
+std::string virtual_audio_test(const Endpoint& mic,const Endpoint& headphones,const Endpoint& game,const Endpoint& feed,const Endpoint& virtual_mic,int seconds,unsigned gain, LocalRouteControls* controls=nullptr, VoiceState* voice=nullptr, void* wake=nullptr);
+std::string mix_session(const Endpoint& mic,const Endpoint& headphones,const Endpoint& game,const Endpoint& feed,const Endpoint& virtual_mic,const VoiceConfig* peer,LocalRouteControls& controls);
 }

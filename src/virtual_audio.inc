@@ -1,111 +1,334 @@
 // Included in audio.cpp after the existing WASAPI helpers.
 #include "virtual_audio.hpp"
+#include "mix_processor.hpp"
+#include "route_buffer.hpp"
 #include <conio.h>
+#include <mutex>
 namespace pm {
 namespace {
-bool pm_endpoint(const Endpoint& ep){return ep.name.find("PowerMix")!=std::string::npos;}
-std::unique_ptr<Stream> open_pm_game_loopback(const Endpoint& ep){
-    auto s=std::make_unique<Stream>();s->client=client_for(ep,false,AudioCategory_GameMedia);
+bool pm_endpoint(const Endpoint& ep){return ep.name.find("PowerMix")!=std::string::npos || ep.name.find("Virtual Cable")!=std::string::npos;}
+std::unique_ptr<Stream> open_pm_virtual(const Endpoint& ep,bool loopback){
+    auto s=std::make_unique<Stream>();s->client=client_for(ep,false,AudioCategory_Other);
     s->shared_format=mix_format(s->client.Get());auto* w=s->fmt();
-    if(!bridge_format(w)||w->nSamplesPerSec!=48000)throw std::runtime_error("PowerMix Game must use 48 kHz stereo");
-    check(s->client->GetDevicePeriod(&s->default_device,&s->min_device),"Game GetDevicePeriod");
-    check(s->client->Initialize(AUDCLNT_SHAREMODE_SHARED,AUDCLNT_STREAMFLAGS_LOOPBACK|AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-        0,0,w,nullptr),"PowerMix Game loopback initialize");
-    Endpoint capture=ep;capture.capture=true;s->init_services(capture);return s;
+    if(!bridge_format(w)||w->nSamplesPerSec!=48000)throw std::runtime_error("Virtual cable playback must use 48 kHz stereo");
+    check(s->client->GetDevicePeriod(&s->default_device,&s->min_device),"Virtual GetDevicePeriod");
+    const DWORD flags=AUDCLNT_STREAMFLAGS_EVENTCALLBACK|(loopback?AUDCLNT_STREAMFLAGS_LOOPBACK:0);
+    check(s->client->Initialize(AUDCLNT_SHAREMODE_SHARED,flags,0,0,w,nullptr),"Virtual shared initialize");
+    WAVEFORMATEX* current=nullptr;UINT32 period=0;
+    if(SUCCEEDED(s->client->GetCurrentSharedModeEnginePeriod(&current,&period)))s->period_frames=period;
+    CoTaskMemFree(current);
+    Endpoint routed=ep;routed.capture=loopback;s->init_services(routed);return s;
 }
-std::unique_ptr<Stream> open_pm_feed(const Endpoint& ep){
-    auto f=candidate(48000,2,16,16,false,true);
-    auto c=client_for(ep,false);REFERENCE_TIME normal=0,minimum=0;
-    check(c->GetDevicePeriod(&normal,&minimum),"Mic Feed GetDevicePeriod");
-    return open_exclusive(ep,f,std::max<REFERENCE_TIME>(minimum,50000),true);
-}
-void pm_local_capture(Stream& s,BridgeQueue& queue,uint64_t& frames,uint64_t& discontinuities,bool microphone){
-    auto* w=s.fmt();
-    for(unsigned j=0;j<64;j++){
-        if(!s.exclusive){UINT32 next=0;check(s.capture->GetNextPacketSize(&next),"Virtual capture next packet");if(!next)break;}
-        BYTE* data=nullptr;UINT32 n=0;DWORD flags=0;UINT64 frame=0,ts=0;
-        auto hr=s.capture->GetBuffer(&data,&n,&flags,&frame,&ts);if(hr==AUDCLNT_S_BUFFER_EMPTY)break;
-        check(hr,"Virtual capture buffer");
-        if(frames&&(flags&AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY)){++discontinuities;queue.read=queue.count=0;}
-        for(UINT32 i=0;i<n;i++){
-            StereoFrame f{};
-            if(data&&!(flags&AUDCLNT_BUFFERFLAGS_SILENT)){
-                const BYTE* p=data+size_t(i)*w->nBlockAlign;f[0]=decode(p,w);f[1]=w->nChannels==2?decode(p+w->wBitsPerSample/8,w):f[0];
-                if(!std::isfinite(f[0]))f[0]=0;if(!std::isfinite(f[1]))f[1]=0;
-                if(microphone)f[0]=f[1]=.5f*(f[0]+f[1]);
+struct RoutePipe {
+    RouteBuffer buffer;
+    std::mutex mutex;
+    RoutePipe(size_t capacity,size_t base,size_t ceiling,bool sparse=false):buffer(capacity,base,ceiling,sparse){}
+    void write(const StereoFrame* data,size_t n){std::lock_guard lock(mutex);buffer.write(data,n);}
+    void read(StereoFrame* data,size_t n){std::lock_guard lock(mutex);buffer.read(data,n);}
+    void clear(){std::lock_guard lock(mutex);buffer.clear();}
+};
+struct RouteStats {
+    uint64_t frames=0,packets=0,events=0,discontinuities=0,timestamp_errors=0,non_silent=0,max_packet=0;
+    double max_gap_ms=0,max_packet_gap_ms=0,elapsed_ms=0;
+    uint64_t silent_packets=0,signal_frames=0,packet_gaps_over_25ms=0,position_gaps=0,position_gap_frames=0,position_backtracks=0,last_position_end=0;
+    bool position_seen=false;
+    Clock::time_point begun{},last_event{},last_packet{};
+    std::string format="null";
+    void start(){begun=last_event=last_packet=Clock::now();}
+    void event(){
+        auto now=Clock::now();max_gap_ms=std::max(max_gap_ms,std::chrono::duration<double,std::milli>(now-last_event).count());
+        last_event=now;++events;
+    }
+    void packet(UINT32 n,DWORD flags=0){
+        if(packets&&(flags&AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY))++discontinuities;
+        if(flags&AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR)++timestamp_errors;
+        const auto now=Clock::now();
+        if(packets){
+            const double gap=std::chrono::duration<double,std::milli>(now-last_packet).count();
+            max_packet_gap_ms=std::max(max_packet_gap_ms,gap);
+            if(gap>25)++packet_gaps_over_25ms;
+        }
+        frames+=n;++packets;max_packet=std::max<uint64_t>(max_packet,n);last_packet=now;
+    }
+    void capture_packet(UINT32 n,DWORD flags,UINT64 position,uint64_t signal){
+        if(!signal)++silent_packets;
+        signal_frames+=signal;
+        if(flags&AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR)position_seen=false;
+        else{
+            if(position_seen){
+                if(position>last_position_end){++position_gaps;position_gap_frames+=position-last_position_end;}
+                else if(position<last_position_end)++position_backtracks;
             }
-            queue.push(f);
+            last_position_end=position+n;position_seen=true;
         }
-        frames+=n;check(s.capture->ReleaseBuffer(n),"Virtual capture release");
-        if(s.exclusive)break;
+        packet(n,flags);
     }
-}
-void pm_local_render(Stream& s,BridgeQueue& queue,uint64_t& rendered,float gain,bool muted){
-    const UINT32 n=s.frames;BYTE* data=nullptr;auto* w=s.fmt();
-    // Prefer newest frames; never allow game or microphone backlog to grow.
-    while(queue.count>size_t(n)*2)queue.pop(),++queue.dropped;
-    check(s.render->GetBuffer(n,&data),"Virtual route render buffer");
-    for(UINT32 i=0;i<n;i++){
-        auto f=queue.pop();auto* p=data+size_t(i)*w->nBlockAlign;
-        encode(p,w,muted?0.f:f[0]*gain);encode(p+w->wBitsPerSample/8,w,muted?0.f:f[1]*gain);
+    void finish(){elapsed_ms=std::chrono::duration<double,std::milli>(Clock::now()-begun).count();}
+    std::string json() const {
+        std::ostringstream o;o<<"{\"frames\":"<<frames<<",\"packets\":"<<packets<<",\"events\":"<<events
+            <<",\"discontinuities\":"<<discontinuities<<",\"timestamp_errors\":"<<timestamp_errors
+            <<",\"max_packet_frames\":"<<max_packet<<",\"max_event_gap_ms\":"<<number(max_gap_ms)
+            <<",\"max_packet_gap_ms\":"<<number(max_packet_gap_ms)<<",\"packet_gaps_over_25ms\":"<<packet_gaps_over_25ms
+            <<",\"silent_capture_packets\":"<<silent_packets<<",\"capture_signal_frames\":"<<signal_frames
+            <<",\"capture_position_gaps\":"<<position_gaps<<",\"capture_position_gap_frames\":"<<position_gap_frames
+            <<",\"capture_position_backtracks\":"<<position_backtracks
+            <<",\"elapsed_ms\":"<<number(elapsed_ms)<<",\"effective_frames_per_second\":"<<number(elapsed_ms>0?frames*1000.0/elapsed_ms:0)<<"}";
+        return o.str();
     }
-    check(s.render->ReleaseBuffer(n,0),"Virtual route render release");rendered+=n;
+};
+struct RouteRun {
+    std::atomic<bool> stop{false},go{false};
+    std::atomic<unsigned> prepared{0},started{0};
+    std::mutex mutex;std::string error;
+    void fail(const std::string& s){std::lock_guard lock(mutex);if(error.empty())error=s;stop=true;}
+    bool start(Stream& s,RouteStats& stats){
+        stats.format=s.info();++prepared;
+        while(!go.load()&&!stop.load())std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if(stop.load())return false;
+        s.start();stats.start();++started;return true;
+    }
+    bool wait(Stream& s,RouteStats& stats,bool may_idle){
+        auto result=WaitForSingleObject(s.event.h,s.exclusive?100:10);
+        if(result==WAIT_OBJECT_0){stats.event();return true;}
+        if(result!=WAIT_TIMEOUT)throw std::runtime_error("Audio endpoint wait failed");
+        if(!may_idle&&Clock::now()-stats.last_packet>std::chrono::seconds(2))throw std::runtime_error("Audio endpoint stalled for two seconds");
+        return false;
+    }
+    void check_progress(RouteStats& stats){
+        if(Clock::now()-stats.last_packet>std::chrono::seconds(2))throw std::runtime_error("Audio endpoint made no frame progress for two seconds");
+    }
+};
+// Peak-only telemetry: nonblocking, no allocation, sampled once per audio block.
+void publish_peak(std::atomic<unsigned>& dst,float peak){
+    const unsigned v=static_cast<unsigned>(std::clamp(peak,0.f,1.f)*1000.f);auto old=dst.load(std::memory_order_relaxed);
+    while(old<v&&!dst.compare_exchange_weak(old,v,std::memory_order_relaxed)){}
 }
-}
-std::string virtual_audio_test(const Endpoint& mic,const Endpoint& headphones,const Endpoint& game,const Endpoint& feed,const Endpoint& virtual_mic,int seconds,unsigned gain){
-    if(!mic.capture||headphones.capture||game.capture||feed.capture||!virtual_mic.capture||pm_endpoint(mic)||pm_endpoint(headphones)||
-        game.name.find("PowerMix Game")==std::string::npos||feed.name.find("PowerMix Mic Feed")==std::string::npos||
-        virtual_mic.name.find("PowerMix Microphone")==std::string::npos||game.id==feed.id||
-        mic.id==virtual_mic.id||headphones.id==game.id||headphones.id==feed.id||seconds<10||seconds>600||gain>100)
-        throw std::runtime_error("Select two physical and three distinct PowerMix endpoints");
-    auto mc=survey(mic),hc=survey(headphones);
-    auto m=open_exclusive(mic,best_low_format(mc,true,48000),std::max<REFERENCE_TIME>(mc.minimum,30000),false);
-    auto hp=open_exclusive(headphones,best_low_format(hc,false,48000),std::max<REFERENCE_TIME>(hc.minimum,50000),true);
-    auto game_in=open_pm_game_loopback(game);auto mic_out=open_pm_feed(feed);
-    auto check_mic=open_shared(virtual_mic,false,AudioCategory_Communications);
-    if(m->fmt()->nSamplesPerSec!=48000||m->fmt()->nChannels<1||m->fmt()->nChannels>2||
-        (!pcm_format(m->fmt())&&!floating_format(m->fmt()))||!bridge_format(hp->fmt())||hp->fmt()->nSamplesPerSec!=48000||
-        check_mic->fmt()->nSamplesPerSec!=48000||check_mic->fmt()->nChannels!=1||
-        (!pcm_format(check_mic->fmt())&&!floating_format(check_mic->fmt())))
-        throw std::runtime_error("Virtual route requires 48 kHz physical devices and virtual mono microphone");
-    BridgeQueue game_queue(1920),mic_queue(1920);
+void route_capture(Stream& s,RouteRun& run,RouteStats& stats,RoutePipe* pipe,LocalRouteControls& settings,bool microphone,bool monitor,VoiceState* voice,HANDLE wake){
+    auto* w=s.fmt();
+    if(w->nSamplesPerSec!=48000||(w->nChannels!=1&&w->nChannels!=2)||(w->nBlockAlign!=w->nChannels*(w->wBitsPerSample/8))||
+       !((floating_format(w)&&w->wBitsPerSample==32)||(pcm_format(w)&&(w->wBitsPerSample==16||w->wBitsPerSample==24||w->wBitsPerSample==32))))
+        throw std::runtime_error("Capture requires 48 kHz mono/stereo PCM or float");
+    std::vector<StereoFrame> scratch(48000);
+    MixProcessor processor;VoiceBlock packet;unsigned offset=0;uint64_t epoch=0;bool was_muted=settings.muted.load();
     Mmcss priority;voice_high_priority(priority);
-    // Each route has independent buffers. No microphone monitoring, game-to-mic or network.
-    hp->start();mic_out->start();game_in->start();m->start();check_mic->start();
-    HANDLE handles[]={hp->event.h,mic_out->event.h,game_in->event.h,m->event.h,check_mic->event.h};
-    uint64_t game_frames=0,mic_frames=0,hp_frames=0,feed_frames=0,game_discont=0,mic_discont=0,monitor_frames=0,monitor_signal=0;
-    auto end=Clock::now()+std::chrono::seconds(seconds);bool muted=false;
-    std::cout<<"Routing game to physical headphones and physical mic to PowerMix Microphone. Q stops, M mutes mic. No LAN.\n"<<std::flush;
-    while(Clock::now()<end){
-        if(_kbhit()){auto k=_getch();if(k=='q'||k=='Q')break;if(k=='m'||k=='M'){muted=!muted;mic_queue.read=mic_queue.count=0;std::cout<<(muted?"Mic muted\n":"Mic live\n");}}
-        auto wait=WaitForMultipleObjects(5,handles,FALSE,100);
-        if(wait==WAIT_FAILED)throw std::runtime_error("Virtual route event wait failed");
-        if(wait==WAIT_TIMEOUT)continue;
-        switch(wait-WAIT_OBJECT_0){
-            case 0:pm_local_render(*hp,game_queue,hp_frames,float(gain)/100,false);break;
-            case 1:pm_local_render(*mic_out,mic_queue,feed_frames,1.f,muted);break;
-            case 2:pm_local_capture(*game_in,game_queue,game_frames,game_discont,false);break;
-            case 3:pm_local_capture(*m,mic_queue,mic_frames,mic_discont,true);if(muted)mic_queue.read=mic_queue.count=0;break;
-            case 4:
-                for(unsigned i=0;i<64;i++){
-                    UINT32 n=0;check(check_mic->capture->GetNextPacketSize(&n),"Virtual mic monitor");if(!n)break;
-                    BYTE* data=nullptr;DWORD flags=0;UINT64 pos=0,ts=0;
-                    auto hr=check_mic->capture->GetBuffer(&data,&n,&flags,&pos,&ts);if(hr==AUDCLNT_S_BUFFER_EMPTY)break;check(hr,"Virtual mic monitor buffer");
-                    if(data&&!(flags&AUDCLNT_BUFFERFLAGS_SILENT)){
-                        auto* w=check_mic->fmt();for(UINT32 j=0;j<n;j++)if(std::abs(decode(data+size_t(j)*w->nBlockAlign,w))>.005f)++monitor_signal;
+    if(!run.start(s,stats))return;
+    if(microphone&&voice){voice->capture_ms=ms(s.frames,voice_rate);voice->capture_ready=true;}
+    while(!run.stop.load()){
+        const bool signaled=run.wait(s,stats,!microphone);
+        // Shared loopback may be idle or give sparse notifications. Poll only
+        // its packet availability at a low rate; exclusive capture only on events.
+        if(s.exclusive&&!signaled)continue;
+        for(unsigned j=0;j<64&&!run.stop.load();++j){
+            if(!s.exclusive){UINT32 next=0;check(s.capture->GetNextPacketSize(&next),"Capture packet size");if(!next)break;}
+            BYTE* data=nullptr;UINT32 n=0;DWORD flags=0;UINT64 pos=0,ts=0;
+            auto hr=s.capture->GetBuffer(&data,&n,&flags,&pos,&ts);
+            if(hr==AUDCLNT_S_BUFFER_EMPTY)break;
+            check(hr,"Route capture buffer");
+            if(n>scratch.size()){s.capture->ReleaseBuffer(n);throw std::runtime_error("Unexpected oversized capture packet");}
+            bool muted=microphone&&settings.muted.load();
+            if(microphone){
+                processor.set_mic_gain(settings.mic_gain.load()/100.f);processor.set_muted(muted);
+                if(muted!=was_muted){if(pipe)pipe->clear();offset=0;was_muted=muted;}
+            }
+            uint64_t signal=0;float mic_peak=0;
+            for(UINT32 i=0;i<n;++i){
+                StereoFrame f{};
+                if(data&&!(flags&AUDCLNT_BUFFERFLAGS_SILENT)){
+                    auto* p=data+size_t(i)*w->nBlockAlign;f[0]=decode(p,w);f[1]=w->nChannels==2?decode(p+w->wBitsPerSample/8,w):f[0];
+                }
+                if(microphone){f[0]=f[1]=processor.microphone(.5f*(f[0]+f[1]));mic_peak=std::max(mic_peak,std::abs(f[0]));}
+                if(std::abs(f[0])>.00001f||std::abs(f[1])>.00001f)++signal;
+                if(monitor&&(std::abs(f[0])>.005f||std::abs(f[1])>.005f))++stats.non_silent;
+                scratch[i]=f;
+            }
+            check(s.capture->ReleaseBuffer(n),"Route capture release");
+            if(microphone)publish_peak(settings.mic_peak,mic_peak);
+            if(n)stats.capture_packet(n,flags,pos,signal);
+            // A flagged capture packet is still usable. Count discontinuities
+            // but don't discard previously queued good samples.
+            if(pipe&&n&&!muted)pipe->write(scratch.data(),n);
+            if(microphone&&voice){
+                const bool live=voice->connected.load();const auto current=voice->epoch.load();
+                if(!live||current!=epoch){offset=0;packet.seq=0;epoch=current;}
+                voice->muted=muted;
+                for(UINT32 i=0;live&&i<n;++i){
+                    const float f=(muted||settings.muted.load())?0:scratch[i][0];
+                    packet.pcm[offset++]=int16_t(std::clamp(std::lround(f*32767.f),-32768L,32767L));
+                    if(offset==voice_frames){
+                        packet.epoch=epoch;packet.local_time_us=voice_now_us();
+                        if(!voice->outgoing.push(packet))++voice->capture_drop;else SetEvent(wake);
+                        ++packet.seq;offset=0;
                     }
-                    monitor_frames+=n;check(check_mic->capture->ReleaseBuffer(n),"Virtual mic monitor release");
-                }break;
+                }
+                voice->capture_frames=stats.frames;voice->capture_discontinuities=stats.discontinuities;
+            }
+            if(s.exclusive)break;
+        }
+        if(microphone)run.check_progress(stats);
+    }
+    stats.finish();s.stop();
+}
+void route_render(Stream& s,RouteRun& run,RouteStats& stats,RoutePipe& pipe,LocalRouteControls& settings,bool headphone,VoiceState* voice){
+    auto* w=s.fmt();
+    if(w->nSamplesPerSec!=48000||!bridge_format(w))throw std::runtime_error("Render requires 48 kHz stereo PCM or float");
+    std::vector<StereoFrame> scratch(s.frames);
+    MixProcessor mix;VoicePlayout playout(std::clamp((s.frames+voice_frames-1)/voice_frames+1,2u,4u));
+    VoiceRateAdapter rate;uint64_t epoch=0;
+    Mmcss priority;voice_high_priority(priority);
+    if(!run.start(s,stats))return;
+    if(headphone&&voice){voice->render_ms=ms(s.frames,voice_rate);voice->render_ready=true;}
+    while(!run.stop.load()){
+        if(!run.wait(s,stats,false)&&s.exclusive)continue;
+        UINT32 n=s.frames;
+        if(!s.exclusive){
+            UINT32 padding=0;check(s.client->GetCurrentPadding(&padding),"Mic feed shared padding");
+            if(padding>s.frames)throw std::runtime_error("Unexpected mic feed padding");
+            n-=padding;if(!n){run.check_progress(stats);continue;}
+        }
+        bool live=false;
+        if(headphone){
+            live=voice&&voice->connected.load();auto current=voice?voice->epoch.load():0;
+            if(!live||current!=epoch){playout.clear();playout.target=playout.initial_target;rate.reset();epoch=current;}
+            if(voice){VoiceBlock in;while(voice->incoming.pop(in)){if(live&&in.epoch==epoch&&!voice_stale(in,voice_now_us(),30000))playout.insert(in);}}
+            if(live){playout.begin_render();rate.update(playout.queued_frames(),playout.target);}
+            mix.set_levels(settings.game_gain.load()/100.f,settings.chat_gain.load()/100.f,settings.master_gain.load()/100.f);
+        }
+        const bool muted=!headphone&&settings.muted.load();
+        if(muted){pipe.clear();std::fill_n(scratch.begin(),n,StereoFrame{});}
+        else pipe.read(scratch.data(),n);
+        BYTE* data=nullptr;check(s.render->GetBuffer(n,&data),"Route render buffer");
+        float gp=0,cp=0,op=0;
+        for(UINT32 i=0;i<n;++i){
+            auto f=scratch[i];
+            if(headphone){const float chat=live?rate.sample(playout)/32768.f:0;gp=std::max(gp,std::max(std::abs(f[0]),std::abs(f[1])));cp=std::max(cp,std::abs(chat));auto mixed=mix.mix({f[0],f[1]},chat);f={mixed.left,mixed.right};op=std::max(op,std::max(std::abs(f[0]),std::abs(f[1])));}
+            else if(muted||settings.muted.load())f={};
+            auto* p=data+size_t(i)*w->nBlockAlign;encode(p,w,f[0]);encode(p+w->wBitsPerSample/8,w,f[1]);
+        }
+        check(s.render->ReleaseBuffer(n,0),"Route render release");stats.packet(n);
+        if(headphone){publish_peak(settings.game_peak,gp);publish_peak(settings.chat_peak,cp);publish_peak(settings.output_peak,op);}
+        if(headphone&&voice){
+            voice->render_frames=stats.frames;voice->queue_frames=playout.queued_frames();voice->concealed=playout.concealed;
+            voice->target_packets=playout.target;voice->late=playout.late;voice->duplicates=playout.duplicate;
+            voice->trimmed=playout.trimmed;voice->resync=playout.resync;voice->rate_ppm=(rate.step-1)*1e6;
         }
     }
-    check_mic->stop();m->stop();game_in->stop();mic_out->stop();hp->stop();
-    std::ostringstream o;o<<"{\"game_frames\":"<<game_frames<<",\"physical_mic_frames\":"<<mic_frames
-        <<",\"headphones_frames\":"<<hp_frames<<",\"mic_feed_frames\":"<<feed_frames<<",\"virtual_mic_monitor_frames\":"<<monitor_frames
-        <<",\"virtual_mic_non_silent_frames\":"<<monitor_signal<<",\"game_discontinuities\":"<<game_discont<<",\"mic_discontinuities\":"<<mic_discont
-        <<",\"game_queue_drops\":"<<game_queue.dropped<<",\"mic_queue_drops\":"<<mic_queue.dropped<<",\"game_queue_missing\":"<<game_queue.missing
-        <<",\"mic_queue_missing\":"<<mic_queue.missing<<",\"physical_mic\":"<<m->info()<<",\"physical_headphones\":"<<hp->info()
-        <<",\"game_loopback\":"<<game_in->info()<<",\"mic_feed\":"<<mic_out->info()<<",\"virtual_mic\":"<<check_mic->info()
-        <<",\"note\":\"Frame counts are not proof of acoustic latency or source correlation; confirm audible game and real microphone in a local app.\"}";
+    stats.finish();s.stop();
+}
+// Maintain an active ordinary shared render session on the game cable.
+// These are digital zero samples, mixed by Windows with the game's own audio.
+// Keeping the endpoint clock running across quiet intervals avoids power/
+// stream transitions and lets loopback see a contiguous source timeline.
+void route_game_keepalive(Stream& s,RouteRun& run,RouteStats& stats){
+    if(s.exclusive||s.fmt()->nSamplesPerSec!=48000||!bridge_format(s.fmt()))throw std::runtime_error("Game keepalive requires shared 48 kHz stereo");
+    Mmcss priority;voice_high_priority(priority);
+    if(!run.start(s,stats))return;
+    while(!run.stop.load()){
+        run.wait(s,stats,false);
+        if(run.stop.load())break;
+        UINT32 padding=0;check(s.client->GetCurrentPadding(&padding),"Game keepalive padding");
+        if(padding>s.frames)throw std::runtime_error("Unexpected game keepalive padding");
+        const UINT32 n=s.frames-padding;
+        if(!n){run.check_progress(stats);continue;}
+        BYTE* data=nullptr;check(s.render->GetBuffer(n,&data),"Game keepalive buffer");
+        std::memset(data,0,size_t(n)*s.fmt()->nBlockAlign);
+        check(s.render->ReleaseBuffer(n,0),"Game keepalive release");stats.packet(n);
+    }
+    stats.finish();s.stop();
+}
+
+std::string route_buffer_json(const RouteBuffer& b){
+    std::ostringstream o;o<<"{\"dropped_frames\":"<<b.dropped<<",\"missing_frames\":"<<b.missing
+        <<",\"waiting_frames\":"<<b.waiting<<",\"underruns\":"<<b.underruns<<",\"starts\":"<<b.restarts
+        <<",\"consumed_frames\":"<<b.consumed<<",\"intentional_reset_frames\":"<<b.reset_frames
+        <<",\"peak_frames\":"<<b.peak<<",\"remaining_frames\":"<<b.count()<<",\"target_frames\":"<<b.target()
+        <<",\"max_packet_frames\":"<<b.max_packet()<<",\"rate_correction_ppm\":"<<number(b.ppm())
+        <<",\"sparse_source_policy\":"<<(b.sparse()?"true":"false")<<",\"idle_or_long_gap_frames\":"<<b.idle_waiting
+        <<",\"idle_transitions\":"<<b.idle_transitions<<",\"short_burst_starts\":"<<b.short_starts
+        <<",\"priming_or_rebuffer_waiting_frames\":"<<b.rebuffer_waiting<<"}";return o.str();
+}
+}
+std::string virtual_audio_test(const Endpoint& mic,const Endpoint& headphones,const Endpoint& game,const Endpoint& feed,const Endpoint& virtual_mic,int seconds,unsigned gain,LocalRouteControls* controls,VoiceState* voice,void* wake){
+    const bool cables=game.name=="Speakers (Virtual Cable 01)"&&feed.name=="Speakers (Virtual Cable 02)"&&virtual_mic.name=="Microphone (Virtual Cable 02)";
+    if(!mic.capture||headphones.capture||game.capture||feed.capture||!virtual_mic.capture||pm_endpoint(mic)||pm_endpoint(headphones)||!cables||game.id==feed.id||mic.id==virtual_mic.id||headphones.id==game.id||headphones.id==feed.id||seconds<10||seconds>600||gain>100)
+        throw std::runtime_error("Select two physical devices and a supported, distinct virtual route");
+    LocalRouteControls cli;cli.game_gain=gain;cli.master_gain=100;
+    auto& settings=controls?*controls:cli;
+    RouteRun run;RoutePipe game_pipe(4800,1200,2400,true),mic_pipe(2880,480,1440);
+    RouteStats game_stats,keepalive_stats,mic_stats,hp_stats,feed_stats,monitor_stats;
+    std::vector<std::jthread> threads;threads.reserve(6);
+    auto launch=[&](const char* label,auto job){
+        threads.emplace_back([&,label,job]{
+            try{WorkerCom com;job();}
+            catch(const std::exception& e){run.fail(std::string(label)+": "+e.what());}
+            catch(...){run.fail(std::string(label)+": unknown endpoint failure");}
+        });
+    };
+    struct ReadyReset{LocalRouteControls* c;~ReadyReset(){if(c){c->ready=false;c->connected=false;}}} reset{controls};
+    try{
+        launch("Game loopback",[&]{auto s=open_pm_virtual(game,true);route_capture(*s,run,game_stats,&game_pipe,settings,false,false,nullptr,nullptr);});
+        launch("Game endpoint clock",[&]{auto s=open_pm_virtual(game,false);route_game_keepalive(*s,run,keepalive_stats);});
+        launch("Physical microphone",[&]{
+            auto capabilities=survey(mic);auto s=open_exclusive(mic,best_low_format(capabilities,true,48000),std::max<REFERENCE_TIME>(capabilities.minimum,30000),false);
+            route_capture(*s,run,mic_stats,&mic_pipe,settings,true,false,voice,static_cast<HANDLE>(wake));
+        });
+        launch("Physical headphones",[&]{
+            auto capabilities=survey(headphones);auto format=best_low_format(capabilities,false,48000);
+            auto period=std::max<REFERENCE_TIME>(capabilities.minimum,50000);std::unique_ptr<Stream> s;
+            try{s=open_exclusive(headphones,format,period,true);}
+            catch(const std::exception&){if(period>=100000)throw;s=open_exclusive(headphones,format,100000,true);}
+            route_render(*s,run,hp_stats,game_pipe,settings,true,voice);
+        });
+        launch("Virtual mic feed",[&]{auto s=open_pm_virtual(feed,false);route_render(*s,run,feed_stats,mic_pipe,settings,false,nullptr);});
+        if(!controls)launch("Virtual mic monitor",[&]{auto s=open_shared(virtual_mic,false,AudioCategory_Communications);route_capture(*s,run,monitor_stats,nullptr,settings,false,true,nullptr,nullptr);});
+        auto cancelled=[&]{return settings.stop.load()||(voice&&voice->stop.load());};
+        const auto deadline=Clock::now()+std::chrono::seconds(15);
+        while(run.prepared.load()<threads.size()&&!run.stop.load()&&!cancelled()&&Clock::now()<deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        if(!run.stop.load()&&!cancelled()){
+            if(run.prepared.load()!=threads.size())run.fail("Audio endpoint preparation timed out");
+            else run.go=true;
+        }
+        const auto begin_deadline=Clock::now()+std::chrono::seconds(5);
+        while(run.started.load()<threads.size()&&!run.stop.load()&&!cancelled()&&Clock::now()<begin_deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        if(!run.stop.load()&&!cancelled()){
+            if(run.started.load()!=threads.size())run.fail("Audio endpoint startup timed out");
+            else settings.ready=true;
+        }
+        auto end=Clock::now()+std::chrono::seconds(seconds);bool was_muted=settings.muted.load();
+        std::cout<<"Independent audio routes. Q stops; M mutes; -/+ adjusts mic gain (console only).\n"<<std::flush;
+        while(!run.stop.load()&&!cancelled()&&(controls||Clock::now()<end)){
+            if(!controls&&_kbhit()){
+                auto k=_getch();
+                if(k=='q'||k=='Q')break;
+                if(k=='m'||k=='M')settings.muted=!settings.muted.load();
+                if(k=='-')settings.mic_gain=settings.mic_gain.load()>=10?settings.mic_gain.load()-10:0;
+                if(k=='+'||k=='=')settings.mic_gain=std::min(200u,settings.mic_gain.load()+10);
+            }
+            const bool muted=settings.muted.load();
+            if(muted!=was_muted){mic_pipe.clear();was_muted=muted;}
+            if(voice){settings.connected=voice->connected.load();voice->muted=muted;}
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    }catch(...){run.stop=true;throw;}
+    run.stop=true;
+    for(auto& thread:threads)if(thread.joinable())thread.join();
+    if(!run.error.empty())throw std::runtime_error(run.error);
+    const auto& g=game_pipe.buffer;const auto& m=mic_pipe.buffer;
+    std::ostringstream o;o<<"{\"version\":\"0.5.5\",\"route_workers\":"<<threads.size()
+        <<",\"game_source\":\"wasapi_loopback_with_silent_keepalive\",\"game_keepalive_frames\":"<<keepalive_stats.frames
+        <<",\"game_frames\":"<<game_stats.frames<<",\"physical_mic_frames\":"<<mic_stats.frames
+        <<",\"headphones_frames\":"<<hp_stats.frames<<",\"mic_feed_frames\":"<<feed_stats.frames
+        <<",\"virtual_mic_monitor_frames\":"<<monitor_stats.frames<<",\"virtual_mic_non_silent_frames\":"<<monitor_stats.non_silent
+        <<",\"game_discontinuities\":"<<game_stats.discontinuities<<",\"mic_discontinuities\":"<<mic_stats.discontinuities
+        <<",\"game_queue_drops\":"<<g.dropped<<",\"mic_queue_drops\":"<<m.dropped
+        <<",\"game_queue_missing\":"<<g.missing<<",\"mic_queue_missing\":"<<m.missing
+        <<",\"game_buffer\":"<<route_buffer_json(g)<<",\"mic_buffer\":"<<route_buffer_json(m)
+        <<",\"physical_mic\":"<<mic_stats.format<<",\"physical_headphones\":"<<hp_stats.format
+        <<",\"game_loopback\":"<<game_stats.format<<",\"mic_feed\":"<<feed_stats.format<<",\"virtual_mic\":"<<monitor_stats.format
+        <<",\"timing\":{\"game\":"<<game_stats.json()<<",\"game_keepalive\":"<<keepalive_stats.json()<<",\"microphone\":"<<mic_stats.json()<<",\"headphones\":"<<hp_stats.json()
+        <<",\"feed\":"<<feed_stats.json()<<",\"monitor\":"<<monitor_stats.json()<<"}"
+        <<",\"note\":\"Per-endpoint frame rates and missing frames describe software continuity, not acoustic latency. Game idle/long gaps and priming are reported separately from short active-stream gaps; no packet position gap proves audible loss by itself.\"}";
     return o.str();
 }
 }
