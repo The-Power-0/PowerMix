@@ -1,4 +1,4 @@
-# PowerMix 0.5.1 Windows validation (not yet performed)
+# PowerMix 0.5.2 Windows validation (not yet performed)
 
 Use a noncritical Windows 10/11 x64 test machine or VM first. The installer is an alpha application package; a privately signed build is not publicly trusted code signing. It downloads a pinned USB/IP vendor package and requires valid Authenticode plus normal kernel code integrity; it does not change Windows security configuration. The first-party driver is retired. Private self-signed builds require independent certificate trust; the published alpha remains unsigned.
 
@@ -9,8 +9,11 @@ Use a noncritical Windows 10/11 x64 test machine or VM first. The installer is a
 4. Verify actual CS2 output stereo direction and CS2 microphone voice. The mic must never contain game audio or received chat. Check mute, volume, device removal, stop, re-start. Stop must release both physical endpoints; closing should ask the owned companion to exit and detach.
 5. Uninstall PowerMix; confirm app and companion removed. Leave shared USB/IP driver installed unless separately removing it on a dedicated machine. Reinstall and test recovery.
 
+## 0.5.2 local sound regression
+Repeat the 0.5.1 local-only CS2 test for at least two minutes of sustained game sound. Compare audible robotic artifacts, gunshot/footstep responsiveness and stereo direction. Save last-mix-report.json after stopping normally. Check timing.effective_frames_per_second, maximum packet/event gaps, game/mic buffer underruns, drops, startup waiting and target. Inactive loopback may legitimately stop delivering packets. Check microphone independently, including mute/unmute and game/chat exclusion. No acoustic latency claim from software counters.
+
 ## Two-PC LAN
-1. On Lenovo and Acer use the same 0.5.1 build, explicit LAN voice, correct local/peer IPs; allow only Windows Private firewall access. LAN voice is plaintext/unauthenticated; never port-forward.
+1. On Lenovo and Acer use the same 0.5.2 build, explicit LAN voice, correct local/peer IPs; allow only Windows Private firewall access. LAN voice is plaintext/unauthenticated; never port-forward.
 2. Play in offline practice; verify game and chat levels independently, no game or chat into virtual mic, no accidental sidetone. Mute affects both LAN and virtual mic.
 3. Disconnect one peer and confirm continuing local game/mic; reconnect and confirm clean voice resumption. Verify both local reports, audio artifacts and frame timing.
 4. Run 30–60 minutes while playing on both PCs; compare frame-time distributions and sound glitches with baseline. Test sleep/resume and unplug/replug. Repeat after reboot. Quantify latency acoustically rather than adding buffer periods.

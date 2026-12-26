@@ -1,3 +1,8 @@
+## 0.5.2 — Audio continuity hotfix
+- Split the physical capture/render, virtual loopback and virtual mic feed into independent MMCSS workers; retain isolated LAN network worker and microphone-only transmit.
+- Use bounded packet-aware adaptive buffering and fractional rate correction, without trimming to two render periods or clearing good audio on discontinuity flags. Feed uses padding-aware shared rendering; physical I/O retains exclusive periods.
+- Add synthetic burst, drift, re-prime and capacity tests; report endpoint elapsed time, effective rates, maximum packet/event gap, queue occupancy, underrun and startup silence. Hardware validation pending.
+
 ## 0.5.1 — Private-signing release candidate
 - Retire experimental first-party kernel driver; keep existing USB/IP installer / Virtual Cables path.
 - Require timestamped shared The-Power-0 private Authenticode signatures on PowerMix CLI, GUI and setup before publishing this prerelease. The companion and uninstaller remain unsigned by our certificate. No audio engine changes or new live validation.

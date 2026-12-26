@@ -1,5 +1,5 @@
 ; PowerMix desktop alpha, Windows x64. Uses the pinned upstream USB/IP dependency; no first-party driver.
-#define AppVersion "0.5.1"
+#define AppVersion "0.5.2"
 #define DriverVersion "0.9.8.1"
 #define DriverFile "USBip-0.9.8.1-x64.exe"
 #define DriverUrl "https://github.com/vadimgrn/usbip-win2/releases/download/v.0.9.8.1/USBip-0.9.8.1-x64.exe"
@@ -21,7 +21,7 @@ WizardStyle=modern
 DisableProgramGroupPage=yes
 DisableWelcomePage=no
 OutputDir=..\installer-dist
-OutputBaseFilename=PowerMix-0.5.1-alpha-Setup-x64
+OutputBaseFilename=PowerMix-0.5.2-alpha-Setup-x64
 Compression=lzma2
 SolidCompression=yes
 CloseApplications=yes
