@@ -147,15 +147,15 @@ struct VoiceRateAdapter {
     void reset(){phase=0;step=1;filtered=0;primed=false;a=b=0;}
     void update(unsigned queued,unsigned target){
         double error=double(queued)-double(target*voice_frames);
-        filtered=filtered*.98+error*.02;
+        filtered=filtered*.97+error*.03;
         // A one-quarter-percent correction is enough for normal clock drift;
         // queue trimming is still the hard latency limit.
         // Ignore small callback-to-callback queue fluctuations and slew the
         // correction instead of rapidly modulating the voice pitch.
-        const double dead=voice_frames*.5;
+        const double dead=voice_frames*.25;
         const double excess=std::abs(filtered)>dead?std::copysign(std::abs(filtered)-dead,filtered):0;
         const double desired=1+std::clamp(excess*.000012,-.0025,.0025);
-        step+=(desired-step)*.05;
+        step+=(desired-step)*.10;
     }
     float sample(VoicePlayout& playout){
         if(!primed){a=playout.pop();b=playout.pop();primed=true;}

@@ -8,7 +8,7 @@
 
 Native Windows game-audio mixing and ultra-low-latency peer-to-peer LAN voice — built for the way you play together.
 
-[![Download](https://img.shields.io/badge/Download-0.8.0%20Alpha-DC1734?style=for-the-badge&logo=github&logoColor=white)](#download)
+[![Download](https://img.shields.io/badge/Download-0.8.1%20Alpha-DC1734?style=for-the-badge&logo=github&logoColor=white)](#download)
 [![Windows x64](https://img.shields.io/badge/Platform-Windows%20x64-30303B?style=for-the-badge&logo=windows&logoColor=white)](#compatibility)
 [![LAN Voice](https://img.shields.io/badge/Feature-LAN%20Voice-DC1734?style=for-the-badge)](#lan-voice--rooms)
 [![MIT](https://img.shields.io/badge/License-MIT-506B84?style=for-the-badge)](LICENSE)
@@ -37,11 +37,11 @@ For two players on the same private network, PowerMix adds direct LAN voice with
 
 ## Download
 
-**[PowerMix 0.8.0 Alpha — Windows x64 Setup](https://github.com/The-Power-0/PowerMix/releases/download/v0.8.0-alpha/PowerMix-0.8.0-alpha-Setup-x64.exe)**
+**[PowerMix 0.8.1 Alpha — Windows x64 Setup](https://github.com/The-Power-0/PowerMix/releases/download/v0.8.1-alpha/PowerMix-0.8.1-alpha-Setup-x64.exe)**
 
-[GitHub Releases](https://github.com/The-Power-0/PowerMix/releases) · [Release notes & checksums](https://github.com/The-Power-0/PowerMix/releases/tag/v0.8.0-alpha)
+[GitHub Releases](https://github.com/The-Power-0/PowerMix/releases) · [Release notes & checksums](https://github.com/The-Power-0/PowerMix/releases/tag/v0.8.1-alpha)
 
-**Current release:** `0.8.0-alpha` adds zero-lookahead microphone processing, calibration, optional voice tone and local monitoring. It retains a windowless, PowerMix-managed virtual audio companion, automatic startup, start/stop controls and endpoint branding on supported Windows installations. Existing audio timing, game continuity improvements and automatic LAN rooms are retained.
+**Current release:** `0.8.1-alpha` adds active headphone cadence validation and adaptive exclusive playback recovery. It retains the zero-lookahead microphone processing, calibration, optional voice tone and local monitoring, plus a windowless, PowerMix-managed virtual audio companion, automatic startup, start/stop controls and endpoint branding on supported Windows installations. Existing audio timing, game continuity improvements and automatic LAN rooms are retained.
 
 [![Windows build](https://github.com/The-Power-0/PowerMix/actions/workflows/windows.yml/badge.svg?branch=development%2Fmixamp-release)](https://github.com/The-Power-0/PowerMix/actions/workflows/windows.yml)
 
@@ -198,3 +198,6 @@ PowerMix's own source is licensed under [MIT](LICENSE). The companion uses the u
 
 ### Microphone clarity (0.8.0)
 Start mixing and use **Auto calibrate**: type/click for three seconds, wait for the prompt, then speak normally for three seconds. If speech and noise overlap, move the microphone closer or lower its hardware gain. The gate defaults on at -38 dB; its threshold and mic gain are saved locally. Gate bypass is live, Voice tone adds optional rumble filtering, light presence EQ and compression, and Monitor plays a quiet local sidetone (off by default). Raw mic bypass excludes processing and gain, but never mute. The gate attenuates quiet noise; it cannot isolate clicks during speech. Neither the gate nor tone introduces audio buffering; the optional monitor has its own bounded local queue. The 48 kHz path, 3 ms PCM packets and existing route buffer sizes are preserved. Drift correction is smoothed, and actual missing/trimmed LAN packet transitions are tapered. Acoustic latency and perceived improvement require physical testing.
+
+### Playback Clock Stability (0.8.1)
+The 48 kHz desktop mixer starts with the proven 5 ms exclusive event-driven headphone profile. It continuously compares submitted frames against monotonic elapsed time and samples WASAPI IAudioClock. A severe throughput deficit (such as the Lenovo's measured 38.9k frames/s) or two consecutive marginal windows cause the headphone stream alone to reopen. Recovery first tries exclusive padding-aware high-resolution timer playback with a 6 ms fill target, then bounded 6/8/10 ms event-driven periods where supported. Only an unhealthy endpoint receives a different profile. The LAN wire format, 3 ms packet size, microphone processing and configured game/microphone FIFO sizes are unchanged. The existing voice playout bound follows the active render quantum. The fallback can add a few milliseconds of playback latency and briefly interrupt headphone audio; it does not change the microphone or peer session. Reports include each attempted profile, throughput windows, hardware-clock progression, recoveries and lock contention. Real headset validation remains required.

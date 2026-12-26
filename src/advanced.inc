@@ -66,8 +66,8 @@ struct Stream {
     ComPtr<IAudioRenderClient> render;
     Format shared_format;
     NativeFormat native{};
-    bool exclusive=false,raw=false,started=false,explicit_zeros=false;
-    UINT32 frames=0,period_frames=0;
+    bool exclusive=false,raw=false,started=false,explicit_zeros=false,timer_driven=false;
+    UINT32 frames=0,period_frames=0,timer_target=0;
     REFERENCE_TIME requested=0,aligned=0,min_device=0,default_device=0,latency=0;
     bool latency_ok=false;
     WAVEFORMATEX* fmt(){return exclusive?native.get():shared_format.get();}
@@ -75,27 +75,31 @@ struct Stream {
     void start(){check(client->Start(),"Start");started=true;}
     void stop(){if(started){check(client->Stop(),"Stop");started=false;}}
     void init_services(const Endpoint& ep) {
-        if(!event.h)throw std::runtime_error("CreateEvent failed");
-        check(client->SetEventHandle(event.h),"SetEventHandle");
+        if(!timer_driven){if(!event.h)throw std::runtime_error("CreateEvent failed");
+            check(client->SetEventHandle(event.h),"SetEventHandle");}
         check(client->GetBufferSize(&frames),"GetBufferSize");
         if(!frames||frames>fmt()->nSamplesPerSec)throw std::runtime_error("Unexpected buffer size");
         latency_ok=SUCCEEDED(client->GetStreamLatency(&latency));
         if(ep.capture)check(client->GetService(IID_PPV_ARGS(capture.GetAddressOf())),"Get capture service");
         else {
             check(client->GetService(IID_PPV_ARGS(render.GetAddressOf())),"Get render service");
-            BYTE* b=nullptr;check(render->GetBuffer(frames,&b),"Prime render");
-            if(explicit_zeros)std::memset(b,0,size_t(frames)*fmt()->nBlockAlign);
-            check(render->ReleaseBuffer(frames,explicit_zeros?0:AUDCLNT_BUFFERFLAGS_SILENT),"Prime silence");
+            const UINT32 prime=timer_driven?std::min(frames,timer_target):frames;
+            if(timer_driven)timer_target=prime;
+            BYTE* b=nullptr;check(render->GetBuffer(prime,&b),"Prime render");
+            if(explicit_zeros)std::memset(b,0,size_t(prime)*fmt()->nBlockAlign);
+            check(render->ReleaseBuffer(prime,explicit_zeros?0:AUDCLNT_BUFFERFLAGS_SILENT),"Prime silence");
         }
     }
     std::string info() {
-        return "{\"mode\":"+q(exclusive?"exclusive":raw?"shared_raw":"shared_standard")+
+        return "{\"mode\":"+q(timer_driven?"exclusive_timer":exclusive?"exclusive":raw?"shared_raw":"shared_standard")+
           ",\"format\":"+format_json(fmt())+
           ",\"requested_period_ms\":"+(exclusive?number(requested/10000.0):"null")+
           ",\"aligned_period_ms\":"+(aligned?number(aligned/10000.0):"null")+
           ",\"driver_min_period_ms\":"+number(min_device/10000.0)+
           ",\"driver_default_period_ms\":"+number(default_device/10000.0)+
           ",\"active_shared_period_ms\":"+(!exclusive&&period_frames?number(ms(period_frames,fmt()->nSamplesPerSec)):"null")+
+          ",\"timer_target_frames\":"+(timer_driven?std::to_string(timer_target):"null")+
+          ",\"timer_target_ms\":"+(timer_driven?number(ms(timer_target,fmt()->nSamplesPerSec)):"null")+
           ",\"buffer_frames\":"+std::to_string(frames)+",\"buffer_ms\":"+number(ms(frames,fmt()->nSamplesPerSec))+
           ",\"driver_reported_stream_latency_ms\":"+(latency_ok?number(latency/10000.0):"null")+"}";
     }

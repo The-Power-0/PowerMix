@@ -276,7 +276,7 @@ void paint(HWND h){
     label(dc,L"PowerMix",box(108,12,500,45),app.heading,ink);
     label(dc,L"Game audio  /  Low-latency LAN voice",box(109,58,570,23),app.normal,muted);
     pm::Endpoint ep[5];bool ready=selected(ep);
-    const wchar_t* state=app.running?(app.controls.stop.load()?L"Stopping":!app.controls.ready.load()?L"Starting":app.lan_enabled?(app.controls.connected.load()?L"LAN connected":L"Waiting for peer"):L"Mixing"):ready?L"Ready":L"Setup required";
+    const wchar_t* state=app.running?(app.controls.stop.load()?L"Stopping":!app.controls.ready.load()?L"Starting":app.controls.playback_recovering.load()?L"Recovering audio":app.lan_enabled?(app.controls.connected.load()?L"LAN connected":L"Waiting for peer"):L"Mixing"):ready?L"Ready":L"Setup required";
     COLORREF state_color=app.running&&app.controls.ready.load()?green:ready?green:RGB(241,177,83);
     auto pill=box(690,27,186,34);rounded(dc,pill,card,border,16);fill(dc,box(703,40,8,8),state_color);
     label(dc,state,box(718,28,151,32),app.normal,state_color);
@@ -393,6 +393,7 @@ void timer(HWND h){
                 case 4:msg=L"Discovery unavailable. Stop and use manual IP.";break;
             }
         }
+        if(app.controls.playback_recovering.load())msg=L"Recovering headphone clock stability...";
         if(app.status_text!=msg){status(msg);auto r=box(690,27,186,34);InvalidateRect(h,&r,FALSE);}
     }
 }
@@ -458,7 +459,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int show){
     app.brand=reinterpret_cast<HICON>(LoadImageW(instance,MAKEINTRESOURCEW(101),IMAGE_ICON,128,128,LR_SHARED));
     if(!RegisterClassW(&wc)){CoUninitialize();return 1;}
     app.dpi=GetDpiForSystem();RECT r=box(0,0,900,790);DWORD style=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX|WS_CLIPCHILDREN;AdjustWindowRectExForDpi(&r,style,FALSE,0,app.dpi);
-    HWND h=CreateWindowW(wc.lpszClassName,L"PowerMix 0.8.0",style,CW_USEDEFAULT,CW_USEDEFAULT,r.right-r.left,r.bottom-r.top,nullptr,nullptr,instance,nullptr);
+    HWND h=CreateWindowW(wc.lpszClassName,L"PowerMix 0.8.1",style,CW_USEDEFAULT,CW_USEDEFAULT,r.right-r.left,r.bottom-r.top,nullptr,nullptr,instance,nullptr);
     if(!h){CoUninitialize();return 1;}
     if(auto dll=LoadLibraryExW(L"dwmapi.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32)){using DwmSet=HRESULT(WINAPI*)(HWND,DWORD,LPCVOID,DWORD);auto set=reinterpret_cast<DwmSet>(GetProcAddress(dll,"DwmSetWindowAttribute"));if(set){BOOL dark=TRUE;set(h,20,&dark,sizeof(dark));}FreeLibrary(dll);}
     ShowWindow(h,show);UpdateWindow(h);prepare_virtual(h,true);

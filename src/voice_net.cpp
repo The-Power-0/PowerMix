@@ -334,7 +334,7 @@ std::string mix_session(const Endpoint& mic,const Endpoint& hp,const Endpoint& g
     report<<"{\"route\":"<<result<<",\"lan\":{\"auto_room\":"<<(room.empty()?"false":"true")<<",\"room_status\":"<<controls.room_status.load()<<",\"connections\":"<<state.connections.load()
       <<",\"disconnects\":"<<state.disconnects.load()<<",\"sent_packets\":"<<state.sent.load()
       <<",\"received_packets\":"<<state.received.load()<<",\"concealed\":"<<state.concealed.load()
-      <<",\"capture_queue_drops\":"<<state.capture_drop.load()<<",\"late_packets\":"<<state.late.load()<<",\"trimmed_blocks\":"<<state.trimmed.load()<<",\"resyncs\":"<<state.resync.load()<<",\"tail_hold_frames\":"<<state.held_frames.load()<<",\"tail_hold_events\":"<<state.hold_events.load()<<",\"queue_frames\":"<<state.queue_frames.load()<<",\"rate_correction_ppm\":"<<number(state.rate_ppm.load())<<",\"jitter_ms\":"<<number(state.jitter_ms.load())<<"}}";
+      <<",\"capture_queue_drops\":"<<state.capture_drop.load()<<",\"receive_queue_drops\":"<<state.receive_drop.load()<<",\"stale_receive_drops\":"<<state.stale_receive.load()<<",\"late_packets\":"<<state.late.load()<<",\"trimmed_blocks\":"<<state.trimmed.load()<<",\"resyncs\":"<<state.resync.load()<<",\"tail_hold_frames\":"<<state.held_frames.load()<<",\"tail_hold_events\":"<<state.hold_events.load()<<",\"queue_frames\":"<<state.queue_frames.load()<<",\"rate_correction_ppm\":"<<number(state.rate_ppm.load())<<",\"jitter_ms\":"<<number(state.jitter_ms.load())<<"}}";
     return report.str();
 }
 

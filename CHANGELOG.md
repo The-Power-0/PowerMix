@@ -1,3 +1,10 @@
+## v0.8.1 — Playback Clock Stability (alpha)
+
+- Detect sustained exclusive headphone submission deficits even when the device advertises 48 kHz and the stream opens successfully. Sample hardware IAudioClock separately.
+- Preserve the 5 ms baseline; recover only an unhealthy headphone stream using a 6 ms exclusive timer fill target or bounded 6/8/10 ms event profiles. Keep the LAN session, physical capture, virtual microphone and existing FIFO allocations intact.
+- Nonblocking game/sidetone reads on the headphone worker, fast PCM16 encoding, responsive bounded drift correction; retain per-attempt and cumulative telemetry.
+- Fallback may briefly interrupt playback and add endpoint-specific latency. Tests model the Lenovo's 38,885 frames/s report; physical validation pending.
+
 ## v0.8.0 — Voice Fidelity (alpha)
 
 - Shared capture-only adaptive soft gate with hysteresis, hold and release; adjustable mic gain/threshold, optional tone and raw bypass. No extra main-path audio buffering.
