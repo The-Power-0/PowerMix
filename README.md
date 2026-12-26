@@ -1,5 +1,9 @@
 # PowerMix
 
+<p align="center"><img src="assets/PowerMix-logo.svg" alt="PowerMix" width="520"></p>
+
+**Current desktop releases:** [PowerMix releases](https://github.com/The-Power-0/PowerMix/releases) · [MixAmp release branch](https://github.com/The-Power-0/PowerMix/tree/development/mixamp-release). The technical notes below describe the older experimental main branch.
+
 **Native Windows audio control and ultra-low-latency LAN voice — without additional hardware.**
 
 ## v0.3.0 — First-party virtual audio driver foundation (experimental)
