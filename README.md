@@ -1,6 +1,13 @@
 # PowerMix
 
+<p align="center"><img src="assets/PowerMix-logo.svg" alt="PowerMix" width="520"></p>
+
 **Native Windows audio control and ultra-low-latency LAN voice — without additional hardware.**
+
+## v0.5.6 — PowerMix branding (alpha)
+
+- Approved red-and-silver PowerMix vector identity, native desktop header emblem, multi-resolution Windows executable and installer icons.
+- Branding-only patch; the audio engine, LAN protocol, virtual cable mapping and signed USB/IP dependency handling are unchanged. Windows appearance and in-game validation remain pending.
 
 ## v0.5.5 — Streamlined desktop (alpha)
 

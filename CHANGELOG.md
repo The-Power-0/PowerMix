@@ -1,3 +1,7 @@
+## 0.5.6 — PowerMix branding
+- Approved vector logo and emblem; branded desktop header, Windows executable and installer icons.
+- No changes to audio processing, endpoint routing, LAN voice or driver dependency handling. Windows visual and hardware validation pending.
+
 ## 0.5.5 — Native desktop refresh
 - New dark device setup and mixer panels, automatic unique virtual-route mapping, unified Start/Stop, live game/chat/output/microphone peaks, and report folder access.
 - Preserve 0.5.4 timing, exclusive routing, consent and dependency behavior; peak telemetry uses relaxed atomic block maxima. Save report on exit of an active successful session. Windows visual and in-game validation pending.

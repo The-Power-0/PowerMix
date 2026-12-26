@@ -1,5 +1,5 @@
 ; PowerMix desktop alpha, Windows x64. Uses the pinned upstream USB/IP dependency; no first-party driver.
-#define AppVersion "0.5.5"
+#define AppVersion "0.5.6"
 #define DriverVersion "0.9.8.1"
 #define DriverFile "USBip-0.9.8.1-x64.exe"
 #define DriverUrl "https://github.com/vadimgrn/usbip-win2/releases/download/v.0.9.8.1/USBip-0.9.8.1-x64.exe"
@@ -18,10 +18,11 @@ ArchitecturesAllowed=x64
 ArchitecturesInstallIn64BitMode=x64
 MinVersion=10.0.18362
 WizardStyle=modern
+SetupIconFile=..\assets\PowerMix.ico
 DisableProgramGroupPage=yes
 DisableWelcomePage=no
 OutputDir=..\installer-dist
-OutputBaseFilename=PowerMix-0.5.5-alpha-Setup-x64
+OutputBaseFilename=PowerMix-0.5.6-alpha-Setup-x64
 Compression=lzma2
 SolidCompression=yes
 CloseApplications=yes
@@ -34,6 +35,7 @@ Source: "..\setup-input\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\setup-input\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\setup-input\docs\*"; DestDir: "{app}\docs"; Flags: ignoreversion recursesubdirs
 Source: "..\setup-input\virtual-cables\*"; DestDir: "{app}\virtual-cables"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\setup-input\assets\*.svg"; DestDir: "{app}\assets"; Flags: ignoreversion
 [Icons]
 Name: "{group}\PowerMix"; Filename: "{app}\PowerMixLocalUI.exe"
 Name: "{group}\PowerMix Audio Lab"; Filename: "{app}\PowerMix.exe"

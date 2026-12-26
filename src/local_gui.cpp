@@ -31,6 +31,7 @@ struct App {
     std::wstring status_text; unsigned peaks[4]{};
     unsigned prepare_ticks=0;
     HFONT heading{};
+    HICON brand{}; // Shared resource, loaded once at startup.
     HANDLE companion{}; DWORD companion_pid=0;
 };
 App app;
@@ -39,7 +40,7 @@ std::wstring widen(const std::string& s){
     std::wstring w(n,L'\0');if(n>0)MultiByteToWideChar(CP_UTF8,0,s.data(),static_cast<int>(s.size()),w.data(),n);return w;
 }
 std::string text(HWND h){wchar_t b[64]{};GetWindowTextW(h,b,64);std::string s;for(wchar_t ch:std::wstring(b)){if(ch>127)return {};s.push_back(char(ch));}return s;}
-constexpr COLORREF bg=RGB(15,18,24), card=RGB(24,29,38), input=RGB(36,43,54), ink=RGB(239,243,249), muted=RGB(155,167,184), accent=RGB(221,59,77), green=RGB(71,209,145), border=RGB(52,62,76);
+constexpr COLORREF bg=RGB(15,18,24), card=RGB(24,29,38), input=RGB(36,43,54), ink=RGB(239,243,249), muted=RGB(155,167,184), accent=RGB(220,31,46), green=RGB(71,209,145), border=RGB(52,62,76);
 int px(int n){return MulDiv(n,static_cast<int>(app.dpi),96);}
 RECT box(int x,int y,int w,int h){return {px(x),px(y),px(x+w),px(y+h)};}
 void fill(HDC dc,RECT r,COLORREF c){HBRUSH b=CreateSolidBrush(c);FillRect(dc,&r,b);DeleteObject(b);}
@@ -203,8 +204,9 @@ void create_controls(HWND h){
 }
 void paint(HWND h){
     PAINTSTRUCT ps{};HDC dc=BeginPaint(h,&ps);RECT client{};GetClientRect(h,&client);fill(dc,client,bg);
-    label(dc,L"PowerMix",box(24,12,500,45),app.heading,ink);
-    label(dc,L"Game audio  /  Low-latency LAN voice",box(25,58,610,23),app.normal,muted);
+    if(app.brand)DrawIconEx(dc,px(24),px(8),app.brand,px(76),px(76),0,nullptr,DI_NORMAL);
+    label(dc,L"PowerMix",box(108,12,500,45),app.heading,ink);
+    label(dc,L"Game audio  /  Low-latency LAN voice",box(109,58,570,23),app.normal,muted);
     pm::Endpoint ep[5];bool ready=selected(ep);
     const wchar_t* state=app.running?(app.controls.stop.load()?L"Stopping":!app.controls.ready.load()?L"Starting":app.lan_enabled?(app.controls.connected.load()?L"LAN connected":L"Waiting for peer"):L"Mixing"):ready?L"Ready":L"Setup required";
     COLORREF state_color=app.running&&app.controls.ready.load()?green:ready?green:RGB(241,177,83);
@@ -317,9 +319,11 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int show){
     HRESULT hr=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);if(FAILED(hr))return 1;
     INITCOMMONCONTROLSEX common{sizeof(common),ICC_BAR_CLASSES};InitCommonControlsEx(&common);
     WNDCLASSW wc{};wc.lpfnWndProc=proc;wc.hInstance=instance;wc.lpszClassName=L"PowerMixDesktop";wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);
+    wc.hIcon=LoadIconW(instance,MAKEINTRESOURCEW(101));
+    app.brand=reinterpret_cast<HICON>(LoadImageW(instance,MAKEINTRESOURCEW(101),IMAGE_ICON,128,128,LR_SHARED));
     if(!RegisterClassW(&wc)){CoUninitialize();return 1;}
     app.dpi=GetDpiForSystem();RECT r=box(0,0,900,638);DWORD style=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX|WS_CLIPCHILDREN;AdjustWindowRectExForDpi(&r,style,FALSE,0,app.dpi);
-    HWND h=CreateWindowW(wc.lpszClassName,L"PowerMix 0.5.5",style,CW_USEDEFAULT,CW_USEDEFAULT,r.right-r.left,r.bottom-r.top,nullptr,nullptr,instance,nullptr);
+    HWND h=CreateWindowW(wc.lpszClassName,L"PowerMix 0.5.6",style,CW_USEDEFAULT,CW_USEDEFAULT,r.right-r.left,r.bottom-r.top,nullptr,nullptr,instance,nullptr);
     if(!h){CoUninitialize();return 1;}
     if(auto dll=LoadLibraryExW(L"dwmapi.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32)){using DwmSet=HRESULT(WINAPI*)(HWND,DWORD,LPCVOID,DWORD);auto set=reinterpret_cast<DwmSet>(GetProcAddress(dll,"DwmSetWindowAttribute"));if(set){BOOL dark=TRUE;set(h,20,&dark,sizeof(dark));}FreeLibrary(dll);}
     ShowWindow(h,show);UpdateWindow(h);
