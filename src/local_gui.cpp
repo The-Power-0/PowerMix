@@ -24,7 +24,7 @@ struct App {
     std::thread worker;
     bool running=false, closing=false, lan_enabled=false;
     HWND window{}; UINT dpi=96;
-    HFONT normal{}, section{}, small{};
+    HFONT normal{}, section{}, caption_font{};
     HBRUSH panel{}, background{}, field{};
     struct Placement { HWND h; int x,y,w,height; };
     std::vector<Placement> placements;
@@ -52,8 +52,8 @@ void label(HDC dc,const wchar_t* txt,RECT r,HFONT font,COLORREF color,UINT flags
 }
 HFONT font(int size,int weight=FW_NORMAL){return CreateFontW(-px(size),0,0,0,weight,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI");}
 void fonts(){
-    for(auto f:{app.heading,app.normal,app.section,app.small})if(f)DeleteObject(f);
-    app.heading=font(33,FW_BOLD);app.normal=font(15);app.section=font(20,FW_SEMIBOLD);app.small=font(13);
+    for(auto f:{app.heading,app.normal,app.section,app.caption_font})if(f)DeleteObject(f);
+    app.heading=font(33,FW_BOLD);app.normal=font(15);app.section=font(20,FW_SEMIBOLD);app.caption_font=font(13);
 }
 HWND make(HWND p,LPCWSTR cls,LPCWSTR caption,DWORD style,int x,int y,int w,int h,int id=0){
     HWND c=CreateWindowExW(0,cls,caption,WS_CHILD|WS_VISIBLE|style,px(x),px(y),px(w),px(h),p,reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),GetModuleHandleW(nullptr),nullptr);
@@ -217,10 +217,10 @@ void paint(HWND h){
     fill(dc,box(44,293,378,1),border);
     bool cable=virtual_count()==3;
     label(dc,cable?L"Virtual audio  /  Ready":app.prepare_ticks?L"Virtual audio  /  Preparing":L"Virtual audio  /  Setup required",box(44,300,378,24),app.normal,cable?green:ink);
-    label(dc,L"CS2: output Cable 01  /  microphone Cable 02",box(44,326,378,20),app.small,muted);
+    label(dc,L"CS2: output Cable 01  /  microphone Cable 02",box(44,326,378,20),app.caption_font,muted);
     fill(dc,box(44,397,378,1),border);
-    label(dc,L"This PC IPv4",box(44,453,180,23),app.small,muted);label(dc,L"Peer IPv4",box(242,453,180,23),app.small,muted);
-    label(dc,L"Trusted private network only",box(44,520,378,21),app.small,muted);
+    label(dc,L"This PC IPv4",box(44,453,180,23),app.caption_font,muted);label(dc,L"Peer IPv4",box(242,453,180,23),app.caption_font,muted);
+    label(dc,L"Trusted private network only",box(44,520,378,21),app.caption_font,muted);
     label(dc,L"Mixer",box(478,110,376,29),app.section,ink);
     const wchar_t* names[]={L"Game",L"Voice chat",L"Master output",L"Microphone"};
     for(int i=0;i<4;++i){int y=155+i*92;
@@ -308,7 +308,7 @@ LRESULT CALLBACK proc(HWND h,UINT m,WPARAM w,LPARAM l){
             if(app.closing){DestroyWindow(h);return 0;}
             if(!w&&result)MessageBoxW(h,widen(*result).c_str(),L"PowerMix audio error",MB_OK|MB_ICONERROR);return 0;}
         case WM_CLOSE:if(app.running){app.closing=true;app.controls.stop=true;ui_state();status(L"Stopping before closing...");}else DestroyWindow(h);return 0;
-        case WM_DESTROY:KillTimer(h,1);app.controls.stop=true;if(app.worker.joinable())app.worker.join();close_companion();for(auto f:{app.heading,app.normal,app.section,app.small})if(f)DeleteObject(f);for(auto b:{app.panel,app.background,app.field})if(b)DeleteObject(b);PostQuitMessage(0);return 0;
+        case WM_DESTROY:KillTimer(h,1);app.controls.stop=true;if(app.worker.joinable())app.worker.join();close_companion();for(auto f:{app.heading,app.normal,app.section,app.caption_font})if(f)DeleteObject(f);for(auto b:{app.panel,app.background,app.field})if(b)DeleteObject(b);PostQuitMessage(0);return 0;
     }return DefWindowProcW(h,m,w,l);
 }
 }
