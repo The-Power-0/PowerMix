@@ -98,6 +98,11 @@ struct RouteRun {
         if(Clock::now()-stats.last_packet>std::chrono::seconds(2))throw std::runtime_error("Audio endpoint made no frame progress for two seconds");
     }
 };
+// Peak-only telemetry: nonblocking, no allocation, sampled once per audio block.
+void publish_peak(std::atomic<unsigned>& dst,float peak){
+    const unsigned v=static_cast<unsigned>(std::clamp(peak,0.f,1.f)*1000.f);auto old=dst.load(std::memory_order_relaxed);
+    while(old<v&&!dst.compare_exchange_weak(old,v,std::memory_order_relaxed)){}
+}
 void route_capture(Stream& s,RouteRun& run,RouteStats& stats,RoutePipe* pipe,LocalRouteControls& settings,bool microphone,bool monitor,VoiceState* voice,HANDLE wake){
     auto* w=s.fmt();
     if(w->nSamplesPerSec!=48000||(w->nChannels!=1&&w->nChannels!=2)||(w->nBlockAlign!=w->nChannels*(w->wBitsPerSample/8))||
@@ -125,18 +130,19 @@ void route_capture(Stream& s,RouteRun& run,RouteStats& stats,RoutePipe* pipe,Loc
                 processor.set_mic_gain(settings.mic_gain.load()/100.f);processor.set_muted(muted);
                 if(muted!=was_muted){if(pipe)pipe->clear();offset=0;was_muted=muted;}
             }
-            uint64_t signal=0;
+            uint64_t signal=0;float mic_peak=0;
             for(UINT32 i=0;i<n;++i){
                 StereoFrame f{};
                 if(data&&!(flags&AUDCLNT_BUFFERFLAGS_SILENT)){
                     auto* p=data+size_t(i)*w->nBlockAlign;f[0]=decode(p,w);f[1]=w->nChannels==2?decode(p+w->wBitsPerSample/8,w):f[0];
                 }
-                if(microphone)f[0]=f[1]=processor.microphone(.5f*(f[0]+f[1]));
+                if(microphone){f[0]=f[1]=processor.microphone(.5f*(f[0]+f[1]));mic_peak=std::max(mic_peak,std::abs(f[0]));}
                 if(std::abs(f[0])>.00001f||std::abs(f[1])>.00001f)++signal;
                 if(monitor&&(std::abs(f[0])>.005f||std::abs(f[1])>.005f))++stats.non_silent;
                 scratch[i]=f;
             }
             check(s.capture->ReleaseBuffer(n),"Route capture release");
+            if(microphone)publish_peak(settings.mic_peak,mic_peak);
             if(n)stats.capture_packet(n,flags,pos,signal);
             // A flagged capture packet is still usable. Count discontinuities
             // but don't discard previously queued good samples.
@@ -191,13 +197,15 @@ void route_render(Stream& s,RouteRun& run,RouteStats& stats,RoutePipe& pipe,Loca
         if(muted){pipe.clear();std::fill_n(scratch.begin(),n,StereoFrame{});}
         else pipe.read(scratch.data(),n);
         BYTE* data=nullptr;check(s.render->GetBuffer(n,&data),"Route render buffer");
+        float gp=0,cp=0,op=0;
         for(UINT32 i=0;i<n;++i){
             auto f=scratch[i];
-            if(headphone){auto mixed=mix.mix({f[0],f[1]},live?rate.sample(playout)/32768.f:0);f={mixed.left,mixed.right};}
+            if(headphone){const float chat=live?rate.sample(playout)/32768.f:0;gp=std::max(gp,std::max(std::abs(f[0]),std::abs(f[1])));cp=std::max(cp,std::abs(chat));auto mixed=mix.mix({f[0],f[1]},chat);f={mixed.left,mixed.right};op=std::max(op,std::max(std::abs(f[0]),std::abs(f[1])));}
             else if(muted||settings.muted.load())f={};
             auto* p=data+size_t(i)*w->nBlockAlign;encode(p,w,f[0]);encode(p+w->wBitsPerSample/8,w,f[1]);
         }
         check(s.render->ReleaseBuffer(n,0),"Route render release");stats.packet(n);
+        if(headphone){publish_peak(settings.game_peak,gp);publish_peak(settings.chat_peak,cp);publish_peak(settings.output_peak,op);}
         if(headphone&&voice){
             voice->render_frames=stats.frames;voice->queue_frames=playout.queued_frames();voice->concealed=playout.concealed;
             voice->target_packets=playout.target;voice->late=playout.late;voice->duplicates=playout.duplicate;
@@ -307,7 +315,7 @@ std::string virtual_audio_test(const Endpoint& mic,const Endpoint& headphones,co
     for(auto& thread:threads)if(thread.joinable())thread.join();
     if(!run.error.empty())throw std::runtime_error(run.error);
     const auto& g=game_pipe.buffer;const auto& m=mic_pipe.buffer;
-    std::ostringstream o;o<<"{\"version\":\"0.5.4\",\"route_workers\":"<<threads.size()
+    std::ostringstream o;o<<"{\"version\":\"0.5.5\",\"route_workers\":"<<threads.size()
         <<",\"game_source\":\"wasapi_loopback_with_silent_keepalive\",\"game_keepalive_frames\":"<<keepalive_stats.frames
         <<",\"game_frames\":"<<game_stats.frames<<",\"physical_mic_frames\":"<<mic_stats.frames
         <<",\"headphones_frames\":"<<hp_stats.frames<<",\"mic_feed_frames\":"<<feed_stats.frames

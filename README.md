@@ -2,6 +2,12 @@
 
 **Native Windows audio control and ultra-low-latency LAN voice — without additional hardware.**
 
+## v0.5.5 — Streamlined desktop (alpha)
+
+- Native dark desktop with separate Devices and Mixer panels, four live signal meters, a single Start/Stop action and visible session/peer status. No additional UI framework or runtime.
+- Select only the physical microphone and headphones. PowerMix automatically maps the three uniquely named virtual endpoints; missing or duplicate endpoints prevent starting. Prepare virtual audio is unavailable when the required endpoints are already present.
+- Reports opens the local diagnostic folder; stopping or closing an active session saves the last successful report. LAN remains explicitly opt-in and requires confirmation. The 0.5.4 transport changes are retained; Windows and in-game validation are pending.
+
 ## v0.5.4 — Virtual transport timing (alpha)
 
 - Patch the pinned open-source Virtual Cables companion's USB/IP isochronous scheduler. Preserve endpoint clock phase across minor late host submits, only re-anchor after >30 ms lateness, and preserve request order independently per endpoint. This is a user-mode companion change, not a kernel driver change. Includes deterministic 10,000-request clock regression and endpoint order test.
@@ -18,7 +24,7 @@
 - Native GUI with independent game/chat/master/mic gain, microphone mute, local-only and explicit LAN voice, device selection/refresh, and a **Prepare virtual audio** action that launches the pinned companion with two loopback cables. Accept the companion's Windows UAC prompt; the app waits for endpoints. Closing PowerMix requests its own companion to close; an independently started companion is untouched.
 - Windows x64 installer downloads USB/IP 0.9.8.1 from the fixed upstream GitHub release only if missing, verifies pinned SHA-256 and Windows Authenticode validity, blocks abnormal kernel code-integrity mode, then launches the vendor installer. No unsigned PowerMix kernel driver or security bypass. A failed download or verification stops setup. A reboot is requested after installing the dependency. Setup skips the download when the installed executable and a present, healthy, signed USB/IP virtual host controller are both detected. Broken or incomplete installations require explicit repair approval; an indeterminate PnP query blocks automatic setup. Compatibility still requires endpoint testing. Uninstall PowerMix separately from USB/IP (which may be shared with other applications).
 - **Virtual audio dependency:** Virtual Cables (BSD-2-Clause; pinned sources and notices) uses USB/IP and built-in Windows USB Audio. The custom WaveRT kernel driver has been retired; its source remains in Git history. The published 0.5.0 alpha is unsigned; 0.5.4 publication requires verified private Authenticode signatures. See [private signing](docs/PRIVATE-SIGNING.md).
-- In the GUI, use **Prepare virtual audio**, wait for the unique virtual endpoints, select physical devices and the 01 game/02 microphone routes, then press Start. Set CS2 output to Speakers (Virtual Cable 01) and input to Microphone (Virtual Cable 02). Never use the internal mic feed as a default playback device. For trusted LAN voice, enter each PC's local and other PC's peer IPv4; approve the explicit session. GUI saves a local diagnostic report on normal stop.
+- In the GUI, use **Prepare virtual audio**, wait for the unique virtual endpoints, select physical devices, then press Start mixing. The uniquely named 01 game/02 microphone endpoints are mapped automatically. Set CS2 output to Speakers (Virtual Cable 01) and input to Microphone (Virtual Cable 02). Never use the internal mic feed as a default playback device. For trusted LAN voice, enter each PC's local and other PC's peer IPv4; approve the explicit session. GUI saves a local diagnostic report on normal stop.
 - Put both PCs on the same version. No claims of exact acoustic latency or stable in-game performance yet. Read the [test checklist](docs/ALPHA-VALIDATION.md) before using in competitive matches.
 
 ## v0.4.0 — Integrated MixAmp alpha

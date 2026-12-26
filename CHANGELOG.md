@@ -1,3 +1,7 @@
+## 0.5.5 — Native desktop refresh
+- New dark device setup and mixer panels, automatic unique virtual-route mapping, unified Start/Stop, live game/chat/output/microphone peaks, and report folder access.
+- Preserve 0.5.4 timing, exclusive routing, consent and dependency behavior; peak telemetry uses relaxed atomic block maxima. Save report on exit of an active successful session. Windows visual and in-game validation pending.
+
 ## 0.5.4 — Virtual transport timing and continuous source
 - Patch pinned USB/IP companion to keep isochronous deadline phase across ordinary host jitter and order requests within each endpoint, with bounded re-anchor after a stall. No upstream kernel driver modification.
 - Add shared-mode digital-zero game endpoint keepalive while routing; no GUI setting, no game input modification, exclusive headset periods and LAN voice unchanged. Report keepalive frame progression. Hardware validation pending.
