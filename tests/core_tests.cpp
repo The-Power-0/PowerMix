@@ -219,6 +219,7 @@ int main() {
         require(tracker.reordered==1&&tracker.duplicates==1&&tracker.confirmed_missing==0,"reorder not network loss");
         tracker.add(65);require(tracker.confirmed_missing==0,"all aged sequence slots present");
         tracker.add(67);require(tracker.confirmed_missing==2,"aged-out missing packets counted");
+        pm::VoiceRateAdapter steady;for(int i=0;i<500;i++)steady.update(2*pm::voice_frames+32,2);require(std::abs(steady.step-1)<0.000001,"voice drift deadband");
         pm::VoiceRateAdapter adapter;for(int i=0;i<500;i++)adapter.update(1000,2);require(adapter.step>1&&adapter.step<=1.0025,"drift rate bounded");
         for(int i=0;i<500;i++)adapter.update(0,2);
         require(adapter.step<1&&adapter.step>=.9975,"negative drift correction bounded");

@@ -6,6 +6,8 @@
 #include "virtual_audio.hpp"
 #include "virtual_identity.hpp"
 #include "room.hpp"
+#include "mic_processor.hpp"
+#include <array>
 #include <algorithm>
 #include <memory>
 #include <string>
@@ -17,7 +19,7 @@
 #include <fstream>
 
 namespace {
-enum { ID_START=100, ID_STOP, ID_REFRESH, ID_MUTE, ID_LAN, ID_GAME, ID_CHAT, ID_MASTER, ID_MIC, ID_PREPARE, ID_REPORT, ID_ROOM_MODE, ID_NEW_ROOM };
+enum { ID_START=100, ID_STOP, ID_REFRESH, ID_MUTE, ID_LAN, ID_GAME, ID_CHAT, ID_MASTER, ID_MIC, ID_PREPARE, ID_REPORT, ID_ROOM_MODE, ID_NEW_ROOM, ID_GATE, ID_TONE, ID_BYPASS, ID_MONITOR, ID_CALIBRATE, ID_GATE_DB };
 constexpr UINT WM_ROUTE_DONE=WM_APP+1;
 struct App {
     HWND combo[2]{}, status{}, start{}, refresh{}, prepare{}, mute{}, lan{}, local{}, peer{}, room{}, room_mode{}, new_room{}, level[4]{}, value[4]{};
@@ -26,6 +28,10 @@ struct App {
     std::thread worker;
     bool running=false, closing=false, lan_enabled=false, auto_room=true;
     HWND window{}; UINT dpi=96;
+    HWND gate{},tone{},bypass{},monitor{},calibrate{},threshold{},threshold_value{},mic_detail{};
+    unsigned cal_tick=0,raw_peak=0;bool calibrating=false;
+    std::array<unsigned,30> cal_noise{},cal_speech{};
+    std::wstring cal_message; unsigned message_ticks=0;
     HFONT normal{}, section{}, caption_font{};
     HBRUSH panel{}, background{}, field{};
     struct Placement { HWND h; int x,y,w,height; };
@@ -64,6 +70,19 @@ HWND make(HWND p,LPCWSTR cls,LPCWSTR caption,DWORD style,int x,int y,int w,int h
 }
 void status(const wchar_t* msg){if(app.status_text!=msg){app.status_text=msg;SetWindowTextW(app.status,msg);}}
 std::filesystem::path data_dir(){wchar_t path[32768]{};DWORD n=GetEnvironmentVariableW(L"LOCALAPPDATA",path,32768);return n&&n<32768?std::filesystem::path(path)/L"PowerMix":std::filesystem::path{};}
+void save_mic(){
+    try{auto dir=data_dir();if(dir.empty())return;std::filesystem::create_directories(dir);
+        std::ofstream out(dir/L"microphone-settings.txt",std::ios::trunc);
+        out<<"PMMIC1 "<<app.controls.mic_gate.load()<<' '<<app.controls.mic_tone.load()<<' '<<app.controls.gate_db.load()<<' '<<app.controls.mic_gain.load()<<'\n';
+    }catch(...){}
+}
+void load_mic(){
+    try{auto dir=data_dir();if(dir.empty())return;std::ifstream in(dir/L"microphone-settings.txt");std::string magic;int gate=0,tone=0,db=0,gain=0;
+        if(in>>magic>>gate>>tone>>db>>gain&&magic=="PMMIC1"&&(gate==0||gate==1)&&(tone==0||tone==1)&&db>=-65&&db<=-10&&gain>=0&&gain<=200){
+            app.controls.mic_gate=gate!=0;app.controls.mic_tone=tone!=0;app.controls.gate_db=db;app.controls.mic_gain=unsigned(gain);
+        }
+    }catch(...){}
+}
 void open_reports(HWND h){try{auto dir=data_dir();if(dir.empty())return;std::filesystem::create_directories(dir);if(reinterpret_cast<INT_PTR>(ShellExecuteW(h,L"open",dir.c_str(),nullptr,nullptr,SW_SHOWNORMAL))<=32)status(L"Could not open report folder.");}catch(...){status(L"Could not open report folder.");}}
 bool virtual_name(const pm::Endpoint& ep){return pm::cable_role(ep)!=pm::CableRole::none || ep.name.find("PowerMix")!=std::string::npos || ep.name.find("Virtual Cable")!=std::string::npos;}
 bool appropriate(const pm::Endpoint& ep,int i){
@@ -101,6 +120,13 @@ void ui_state(){
     for(HWND c:app.combo)EnableWindow(c,idle);
     SetWindowTextW(app.mute,app.controls.muted.load()?L"Unmute mic":L"Mute mic");
     SetWindowTextW(app.lan,app.lan_enabled?L"LAN voice  |  Enabled":L"LAN voice  |  Off");
+    SetWindowTextW(app.gate,app.controls.mic_gate?L"Gate: On":L"Gate: Off");
+    SetWindowTextW(app.tone,app.controls.mic_tone?L"Voice tone: On":L"Voice tone: Off");
+    SetWindowTextW(app.bypass,app.controls.mic_bypass?L"Raw mic":L"Processed mic");
+    SetWindowTextW(app.monitor,app.controls.mic_monitor?L"Monitor: On":L"Monitor: Off");
+    EnableWindow(app.monitor,app.running&&app.controls.ready&&!app.closing);
+    EnableWindow(app.calibrate,app.running&&app.controls.ready&&!app.closing&&!app.controls.muted);
+    SetWindowTextW(app.calibrate,app.calibrating?L"Cancel":L"Auto calibrate");
     InvalidateRect(app.window,nullptr,FALSE);
 }
 void refresh(HWND h){
@@ -185,7 +211,7 @@ void start_route(HWND h){
         if(MessageBoxW(h,confirm,L"Start PowerMix LAN",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
     }
     app.prepare_ticks=0;
-    for(auto p:{&app.controls.game_peak,&app.controls.chat_peak,&app.controls.output_peak,&app.controls.mic_peak})p->store(0);app.controls.stop=false;app.controls.room_status=0;app.controls.ready=false;app.controls.connected=false;app.running=true;ui_state();
+    for(auto p:{&app.controls.game_peak,&app.controls.chat_peak,&app.controls.output_peak,&app.controls.mic_peak})p->store(0);app.controls.raw_mic_peak=0;app.controls.gate_open=false;app.controls.mic_monitor=false;app.controls.stop=false;app.controls.room_status=0;app.controls.ready=false;app.controls.connected=false;app.running=true;ui_state();
     status(L"Opening exclusive audio devices...");
     try{
         app.worker=std::thread([h,a=ep[0],b=ep[1],c=ep[2],d=ep[3],e=ep[4],cfg,use_lan]{
@@ -199,6 +225,11 @@ void start_route(HWND h){
 void levels(){
     std::atomic<unsigned>* dest[]={&app.controls.game_gain,&app.controls.chat_gain,&app.controls.master_gain,&app.controls.mic_gain};
     for(int i=0;i<4;++i){auto n=static_cast<unsigned>(SendMessageW(app.level[i],TBM_GETPOS,0,0));dest[i]->store(n);SetWindowTextW(app.value[i],(std::to_wstring(n)+L"%").c_str());}
+}
+void update_threshold(){
+    const int db=int(SendMessageW(app.threshold,TBM_GETPOS,0,0))-75;
+    app.controls.gate_db=db;
+    SetWindowTextW(app.threshold_value,(std::to_wstring(db)+L" dB").c_str());
 }
 void create_controls(HWND h){
     app.window=h;app.dpi=GetDpiForWindow(h);fonts();app.panel=CreateSolidBrush(card);app.background=CreateSolidBrush(bg);app.field=CreateSolidBrush(input);
@@ -216,16 +247,27 @@ void create_controls(HWND h){
     app.local=make(h,L"EDIT",L"",WS_BORDER|WS_TABSTOP|ES_AUTOHSCROLL,44,479,180,32);
     app.peer=make(h,L"EDIT",L"",WS_BORDER|WS_TABSTOP|ES_AUTOHSCROLL,242,479,180,32);
     SendMessageW(app.local,EM_SETLIMITTEXT,15,0);SendMessageW(app.peer,EM_SETLIMITTEXT,15,0);
-    int init[]={100,100,75,100};
+    load_mic();int init[]={100,100,75,int(app.controls.mic_gain.load())};
     for(int i=0;i<4;++i){int y=155+i*92;
         app.level[i]=make(h,TRACKBAR_CLASSW,L"",TBS_NOTICKS|WS_TABSTOP,478,y+38,376,35,ID_GAME+i);
         SendMessageW(app.level[i],TBM_SETRANGE,TRUE,MAKELPARAM(0,i==2?100:200));SendMessageW(app.level[i],TBM_SETPOS,TRUE,init[i]);
         app.value[i]=make(h,L"STATIC",L"",SS_RIGHT,780,y,74,24);
     }
-    app.status=make(h,L"STATIC",L"",SS_LEFT|SS_NOPREFIX,24,574,457,44);
-    app.mute=make(h,L"BUTTON",L"Mute mic",BS_OWNERDRAW|WS_TABSTOP,614,574,120,42,ID_MUTE);
-    make(h,L"BUTTON",L"Reports",BS_OWNERDRAW|WS_TABSTOP,490,574,112,42,ID_REPORT);
-    app.start=make(h,L"BUTTON",L"Start mixing",BS_OWNERDRAW|WS_TABSTOP,746,574,130,42,ID_START);
+    app.gate=make(h,L"BUTTON",L"Gate: On",BS_OWNERDRAW|WS_TABSTOP,44,612,115,32,ID_GATE);
+    app.tone=make(h,L"BUTTON",L"Voice tone: Off",BS_OWNERDRAW|WS_TABSTOP,167,612,142,32,ID_TONE);
+    app.bypass=make(h,L"BUTTON",L"Processed mic",BS_OWNERDRAW|WS_TABSTOP,317,612,140,32,ID_BYPASS);
+    app.monitor=make(h,L"BUTTON",L"Monitor: Off",BS_OWNERDRAW|WS_TABSTOP,465,612,133,32,ID_MONITOR);
+    app.calibrate=make(h,L"BUTTON",L"Auto calibrate",BS_OWNERDRAW|WS_TABSTOP,706,612,148,32,ID_CALIBRATE);
+    app.threshold=make(h,TRACKBAR_CLASSW,L"",TBS_NOTICKS|WS_TABSTOP,176,651,230,30,ID_GATE_DB);
+    SendMessageW(app.threshold,TBM_SETRANGE,TRUE,MAKELPARAM(10,65));
+    SendMessageW(app.threshold,TBM_SETPOS,TRUE,75+app.controls.gate_db.load());
+    app.threshold_value=make(h,L"STATIC",L"",SS_RIGHT,408,651,66,30);
+    app.mic_detail=make(h,L"STATIC",L"Start mixing to calibrate.",SS_LEFT|SS_NOPREFIX,492,651,362,40);
+    update_threshold();
+    app.status=make(h,L"STATIC",L"",SS_LEFT|SS_NOPREFIX,24,726,457,44);
+    app.mute=make(h,L"BUTTON",L"Mute mic",BS_OWNERDRAW|WS_TABSTOP,614,726,120,42,ID_MUTE);
+    make(h,L"BUTTON",L"Reports",BS_OWNERDRAW|WS_TABSTOP,490,726,112,42,ID_REPORT);
+    app.start=make(h,L"BUTTON",L"Start mixing",BS_OWNERDRAW|WS_TABSTOP,746,726,130,42,ID_START);
     levels();refresh(h);SetTimer(h,1,100,nullptr);
 }
 void paint(HWND h){
@@ -259,6 +301,10 @@ void paint(HWND h){
         RECT signal=track;signal.right=signal.left+MulDiv(track.right-track.left,static_cast<int>(app.peaks[i]),1000);
         fill(dc,signal,app.peaks[i]>=950?accent:green);
     }
+    rounded(dc,box(24,568,852,144),card,border,14);
+    label(dc,L"Microphone clarity",box(44,578,310,27),app.section,ink);
+    label(dc,L"Threshold",box(44,651,128,30),app.normal,muted);
+    auto meter=box(492,692,362,5);fill(dc,meter,input);meter.right=meter.left+MulDiv(meter.right-meter.left,int(app.raw_peak),1000);fill(dc,meter,app.raw_peak>=950?accent:green);
     EndPaint(h,&ps);
 }
 void draw_item(const DRAWITEMSTRUCT& d){
@@ -272,7 +318,7 @@ void draw_item(const DRAWITEMSTRUCT& d){
         if(focus)DrawFocusRect(dc,&d.rcItem);return;
     }
     if(d.CtlType!=ODT_BUTTON)return;
-    bool primary=d.CtlID==ID_START;bool active=(d.CtlID==ID_MUTE&&app.controls.muted.load())||(d.CtlID==ID_LAN&&app.lan_enabled);
+    bool primary=d.CtlID==ID_START;bool active=(d.CtlID==ID_MUTE&&app.controls.muted.load())||(d.CtlID==ID_LAN&&app.lan_enabled)||(d.CtlID==ID_GATE&&app.controls.mic_gate)||(d.CtlID==ID_TONE&&app.controls.mic_tone)||(d.CtlID==ID_BYPASS&&app.controls.mic_bypass)||(d.CtlID==ID_MONITOR&&app.controls.mic_monitor);
     fill(dc,r,d.CtlID==ID_START||d.CtlID==ID_MUTE||d.CtlID==ID_REPORT?bg:card);
     COLORREF color=disabled?input:primary||active?accent:input;if(d.itemState&ODS_SELECTED)color=RGB(104,48,61);
     rounded(dc,r,color,focus?ink:primary&&!disabled?accent:border,9);
@@ -295,6 +341,37 @@ void meter_update(HWND h){
 }
 void timer(HWND h){
     meter_update(h);
+    auto raw=app.controls.raw_mic_peak.exchange(0,std::memory_order_relaxed);
+    app.raw_peak=app.running?std::max(raw,app.raw_peak*2/3):0;
+    if(app.calibrating){
+        if(!app.running||!app.controls.ready||app.controls.muted||app.controls.stop){app.calibrating=false;app.cal_message=L"Calibration cancelled.";ui_state();}
+        else{
+            if(app.cal_tick<30)app.cal_noise[app.cal_tick]=raw;
+            else if(app.cal_tick>=40&&app.cal_tick<70)app.cal_speech[app.cal_tick-40]=raw;
+            ++app.cal_tick;
+            if(app.cal_tick>=70){
+                auto c=pm::calibrate_mic(app.cal_noise,app.cal_speech);app.calibrating=false;
+                if(c.valid){
+                    SendMessageW(app.threshold,TBM_SETPOS,TRUE,75+c.threshold_db);update_threshold();
+                    SendMessageW(app.level[3],TBM_SETPOS,TRUE,c.gain);levels();
+                    app.controls.mic_gate=true;app.controls.mic_bypass=false;
+                    save_mic();app.cal_message=L"Calibrated. Speak normally to verify.";app.message_ticks=40;
+                }else {app.cal_message=L"Voice/noise overlap. Try closer to mic.";app.message_ticks=80;}
+                ui_state();
+            }
+        }
+    }
+    if(app.message_ticks&&!--app.message_ticks)app.cal_message.clear();
+    std::wstring detail;
+    if(app.calibrating)detail=app.cal_tick<30?L"Type/click now; do not speak.":app.cal_tick<40?L"Get ready to speak...":L"Speak normally now.";
+    else if(!app.cal_message.empty())detail=app.cal_message;
+    else if(!app.running||!app.controls.ready)detail=L"Start mixing to calibrate.";
+    else detail=app.controls.muted?L"Mic muted":app.controls.mic_bypass?L"Raw / processing bypassed":!app.controls.mic_gate?L"Gate disabled":app.controls.gate_open?L"Gate open / voice passing":L"Gate closed / noise attenuated";
+    wchar_t current[128]{};GetWindowTextW(app.mic_detail,current,128);
+    if(detail!=current)SetWindowTextW(app.mic_detail,detail.c_str());
+    auto meter=box(492,692,362,5);InvalidateRect(h,&meter,FALSE);
+    static bool was_ready=false;bool ready=app.running&&app.controls.ready.load();
+    if(ready!=was_ready){was_ready=ready;ui_state();}
     if(app.companion&&++app.poll_ticks>=10){app.poll_ticks=0;
         if(WaitForSingleObject(app.companion,0)==WAIT_OBJECT_0){close_companion();
             if(app.running){app.controls.stop=true;status(L"Virtual audio exited; stopping route.");}
@@ -330,11 +407,11 @@ LRESULT CALLBACK proc(HWND h,UINT m,WPARAM w,LPARAM l){
             HDC dc=reinterpret_cast<HDC>(w);bool footer=reinterpret_cast<HWND>(l)==app.status;
             HBRUSH brush=footer?app.background:m==WM_CTLCOLORSTATIC?app.panel:app.field;
             SetTextColor(dc,footer?muted:ink);SetBkColor(dc,footer?bg:m==WM_CTLCOLORSTATIC?card:input);return reinterpret_cast<LRESULT>(brush);}
-        case WM_NOTIFY:{auto* n=reinterpret_cast<NMHDR*>(l);if(n->code==NM_CUSTOMDRAW&&n->idFrom>=ID_GAME&&n->idFrom<=ID_MIC)return slider_draw(reinterpret_cast<NMCUSTOMDRAW*>(l));break;}
+        case WM_NOTIFY:{auto* n=reinterpret_cast<NMHDR*>(l);if(n->code==NM_CUSTOMDRAW&&((n->idFrom>=ID_GAME&&n->idFrom<=ID_MIC)||n->idFrom==ID_GATE_DB))return slider_draw(reinterpret_cast<NMCUSTOMDRAW*>(l));break;}
         case WM_DPICHANGED:{app.dpi=HIWORD(w);fonts();auto* r=reinterpret_cast<RECT*>(l);SetWindowPos(h,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE);
             for(const auto& p:app.placements){SetWindowPos(p.h,nullptr,px(p.x),px(p.y),px(p.w),px(p.height),SWP_NOZORDER|SWP_NOACTIVATE);SendMessageW(p.h,WM_SETFONT,reinterpret_cast<WPARAM>(app.normal),TRUE);}
             for(HWND c:app.combo){SendMessageW(c,CB_SETITEMHEIGHT,static_cast<WPARAM>(-1),px(32));SendMessageW(c,CB_SETITEMHEIGHT,0,px(29));}InvalidateRect(h,nullptr,TRUE);return 0;}
-        case WM_HSCROLL:levels();return 0;
+        case WM_HSCROLL:if(reinterpret_cast<HWND>(l)==app.threshold){update_threshold();app.cal_message.clear();}else levels();return 0;
         case WM_TIMER:timer(h);return 0;
         case WM_COMMAND:
             if(app.closing)return 0;
@@ -343,6 +420,16 @@ LRESULT CALLBACK proc(HWND h,UINT m,WPARAM w,LPARAM l){
                 case ID_REFRESH:if(!app.running)refresh(h);break;
                 case ID_PREPARE:prepare_virtual(h);break;
                 case ID_MUTE:app.controls.muted=!app.controls.muted.load();break;
+                case ID_GATE:app.controls.mic_gate=!app.controls.mic_gate.load();app.cal_message.clear();break;
+                case ID_TONE:app.controls.mic_tone=!app.controls.mic_tone.load();app.cal_message.clear();break;
+                case ID_BYPASS:app.controls.mic_bypass=!app.controls.mic_bypass.load();app.cal_message.clear();break;
+                case ID_MONITOR:app.controls.mic_monitor=!app.controls.mic_monitor.load();break;
+                case ID_CALIBRATE:
+                    if(app.calibrating){app.calibrating=false;app.cal_message=L"Calibration cancelled.";}
+                    else if(app.running&&app.controls.ready&&!app.controls.muted){
+                        app.cal_message.clear();app.cal_tick=0;app.cal_noise.fill(0);app.cal_speech.fill(0);
+                        app.controls.raw_mic_peak=0;app.calibrating=true;
+                    }break;
                 case ID_LAN:app.lan_enabled=!app.lan_enabled;break;
                 case ID_ROOM_MODE:if(!app.running)app.auto_room=!app.auto_room;break;
                 case ID_NEW_ROOM:if(!app.running){try{SetWindowTextW(app.room,widen(pm::generate_room_code()).c_str());}catch(...){status(L"Could not generate room code.");}}break;
@@ -350,13 +437,13 @@ LRESULT CALLBACK proc(HWND h,UINT m,WPARAM w,LPARAM l){
                 case 200:case 201:if(HIWORD(w)==CBN_SELCHANGE){pm::Endpoint ep[5];status(selected(ep)?L"Ready to mix.":L"Complete device setup.");}break;
             }ui_state();return 0;
         case WM_ROUTE_DONE:{
-            std::unique_ptr<std::string> result(reinterpret_cast<std::string*>(l));if(app.worker.joinable())app.worker.join();app.running=false;
+            std::unique_ptr<std::string> result(reinterpret_cast<std::string*>(l));if(app.worker.joinable())app.worker.join();app.running=false;app.controls.mic_monitor=false;app.calibrating=false;app.cal_message.clear();save_mic();
             ui_state();status(w?L"Stopped. Physical devices released.":L"Audio route failed. Check devices and retry.");
             if(w&&result){try{auto dir=data_dir();if(!dir.empty()){std::filesystem::create_directories(dir);std::ofstream report(dir/L"last-mix-report.json",std::ios::binary|std::ios::trunc);report<<*result;if(report)status(L"Stopped. Session report saved.");}}catch(...){}}
             if(app.closing){DestroyWindow(h);return 0;}
             if(!w&&result)MessageBoxW(h,widen(*result).c_str(),L"PowerMix audio error",MB_OK|MB_ICONERROR);return 0;}
         case WM_CLOSE:if(app.running){app.closing=true;app.controls.stop=true;ui_state();status(L"Stopping before closing...");}else DestroyWindow(h);return 0;
-        case WM_DESTROY:KillTimer(h,1);app.controls.stop=true;if(app.worker.joinable())app.worker.join();close_companion();for(auto f:{app.heading,app.normal,app.section,app.caption_font})if(f)DeleteObject(f);for(auto b:{app.panel,app.background,app.field})if(b)DeleteObject(b);PostQuitMessage(0);return 0;
+        case WM_DESTROY:save_mic();KillTimer(h,1);app.controls.stop=true;if(app.worker.joinable())app.worker.join();close_companion();for(auto f:{app.heading,app.normal,app.section,app.caption_font})if(f)DeleteObject(f);for(auto b:{app.panel,app.background,app.field})if(b)DeleteObject(b);PostQuitMessage(0);return 0;
     }return DefWindowProcW(h,m,w,l);
 }
 }
@@ -370,8 +457,8 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int show){
     wc.hIcon=LoadIconW(instance,MAKEINTRESOURCEW(101));
     app.brand=reinterpret_cast<HICON>(LoadImageW(instance,MAKEINTRESOURCEW(101),IMAGE_ICON,128,128,LR_SHARED));
     if(!RegisterClassW(&wc)){CoUninitialize();return 1;}
-    app.dpi=GetDpiForSystem();RECT r=box(0,0,900,638);DWORD style=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX|WS_CLIPCHILDREN;AdjustWindowRectExForDpi(&r,style,FALSE,0,app.dpi);
-    HWND h=CreateWindowW(wc.lpszClassName,L"PowerMix 0.7.1",style,CW_USEDEFAULT,CW_USEDEFAULT,r.right-r.left,r.bottom-r.top,nullptr,nullptr,instance,nullptr);
+    app.dpi=GetDpiForSystem();RECT r=box(0,0,900,790);DWORD style=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX|WS_CLIPCHILDREN;AdjustWindowRectExForDpi(&r,style,FALSE,0,app.dpi);
+    HWND h=CreateWindowW(wc.lpszClassName,L"PowerMix 0.8.0",style,CW_USEDEFAULT,CW_USEDEFAULT,r.right-r.left,r.bottom-r.top,nullptr,nullptr,instance,nullptr);
     if(!h){CoUninitialize();return 1;}
     if(auto dll=LoadLibraryExW(L"dwmapi.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32)){using DwmSet=HRESULT(WINAPI*)(HWND,DWORD,LPCVOID,DWORD);auto set=reinterpret_cast<DwmSet>(GetProcAddress(dll,"DwmSetWindowAttribute"));if(set){BOOL dark=TRUE;set(h,20,&dark,sizeof(dark));}FreeLibrary(dll);}
     ShowWindow(h,show);UpdateWindow(h);prepare_virtual(h,true);

@@ -3,7 +3,7 @@
 #include <atomic>
 #include "voice_prefs.hpp"
 namespace pm {
-struct LocalRouteControls { std::atomic<unsigned> room_status{0}; std::atomic<unsigned> game_peak{0}, chat_peak{0}, output_peak{0}, mic_peak{0}; std::atomic<unsigned> mic_gain{100}; std::atomic<unsigned> game_gain{100}, chat_gain{100}, master_gain{75}; std::atomic<bool> muted{false}; std::atomic<bool> stop{false}, ready{false}, connected{false}; };
+struct LocalRouteControls { std::atomic<unsigned> room_status{0}; std::atomic<unsigned> game_peak{0}, chat_peak{0}, output_peak{0}, mic_peak{0}; std::atomic<unsigned> mic_gain{100}; std::atomic<bool> mic_bypass{false}, mic_gate{true}, mic_tone{false}, mic_monitor{false}, gate_open{false}; std::atomic<int> gate_db{-38}; std::atomic<unsigned> raw_mic_peak{0}; std::atomic<unsigned> game_gain{100}, chat_gain{100}, master_gain{75}; std::atomic<bool> muted{false}; std::atomic<bool> stop{false}, ready{false}, connected{false}; };
 std::string generate_room_code();
 struct VoiceState;
 // Local-only diagnostic, or combined route with an optional peer state.

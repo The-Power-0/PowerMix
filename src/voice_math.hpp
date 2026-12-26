@@ -85,12 +85,12 @@ struct VoicePlayout {
     struct Slot {bool valid=false;VoiceBlock block;};
     std::array<Slot,16> slots{};VoiceBlock current{};
     unsigned target=2,initial_target=2,index=voice_frames,count=0,missing_run=0;
-    uint32_t expected=0;bool anchored=false,playing=false,hold_callback=false;
+    uint32_t expected=0;bool anchored=false,playing=false,hold_callback=false,fade_next=false;
     unsigned starvation_callbacks=0,clean_callbacks=0;
     uint64_t late=0,duplicate=0,concealed=0,trimmed=0,resync=0,startups=0,held_frames=0,hold_events=0;
     int16_t last=0;
     explicit VoicePlayout(unsigned t=2):target(std::clamp(t,2u,4u)),initial_target(target){}
-    void clear(){for(auto& s:slots)s.valid=false;count=0;anchored=playing=false;index=voice_frames;missing_run=0;last=0;hold_callback=false;starvation_callbacks=0;clean_callbacks=0;}
+    void clear(){for(auto& s:slots)s.valid=false;count=0;anchored=playing=false;index=voice_frames;missing_run=0;last=0;hold_callback=false;fade_next=false;starvation_callbacks=0;clean_callbacks=0;}
     void insert(const VoiceBlock& b){
         if(!anchored){expected=b.seq;anchored=true;}
         auto d=voice_seq_delta(b.seq,expected);
@@ -117,12 +117,15 @@ struct VoicePlayout {
     void prepare(){
         if(!anchored||hold_callback)return;
         // High-water trim also bounds drift between independent sound clocks.
-        while(count>target+2){VoiceBlock discarded;if(take(expected,discarded))++trimmed;else ++concealed;++expected;}
+        while(count>target+2){VoiceBlock discarded;if(take(expected,discarded))++trimmed;else ++concealed;fade_next=true;++expected;}
         if(!playing){
             if(count<target)return;
             playing=true;++startups;missing_run=0;
         }
-        if(take(expected,current)){missing_run=0;}
+        if(take(expected,current)){
+            missing_run=0;
+            if(fade_next){for(unsigned i=0;i<32;++i)current.pcm[i]=int16_t((int(last)*int(31-i)+int(current.pcm[i])*int(i+1))/32);fade_next=false;}
+        }
         else if(!count){
             hold_callback=true;++hold_events;
             // On a prolonged empty tail re-prime; don't advance sequence
@@ -130,7 +133,7 @@ struct VoicePlayout {
             if(missing_run++>=3){playing=false;missing_run=0;++resync;}
             return;
         }else{
-            current={};++concealed;++missing_run;
+            current={};++concealed;++missing_run;fade_next=true;
             for(unsigned i=0;i<16;i++)current.pcm[i]=int16_t(int(last)*(15-int(i))/16);
             if(missing_run>=3){target=std::min(4u,target+1);clear();++resync;return;}
         }
@@ -144,10 +147,15 @@ struct VoiceRateAdapter {
     void reset(){phase=0;step=1;filtered=0;primed=false;a=b=0;}
     void update(unsigned queued,unsigned target){
         double error=double(queued)-double(target*voice_frames);
-        filtered=filtered*.97+error*.03;
+        filtered=filtered*.98+error*.02;
         // A one-quarter-percent correction is enough for normal clock drift;
         // queue trimming is still the hard latency limit.
-        step=1+std::clamp(filtered*.000012,-.0025,.0025);
+        // Ignore small callback-to-callback queue fluctuations and slew the
+        // correction instead of rapidly modulating the voice pitch.
+        const double dead=voice_frames*.5;
+        const double excess=std::abs(filtered)>dead?std::copysign(std::abs(filtered)-dead,filtered):0;
+        const double desired=1+std::clamp(excess*.000012,-.0025,.0025);
+        step+=(desired-step)*.05;
     }
     float sample(VoicePlayout& playout){
         if(!primed){a=playout.pop();b=playout.pop();primed=true;}

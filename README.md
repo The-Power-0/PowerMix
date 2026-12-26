@@ -8,7 +8,7 @@
 
 Native Windows game-audio mixing and ultra-low-latency peer-to-peer LAN voice — built for the way you play together.
 
-[![Download](https://img.shields.io/badge/Download-0.7.1%20Alpha-DC1734?style=for-the-badge&logo=github&logoColor=white)](#download)
+[![Download](https://img.shields.io/badge/Download-0.8.0%20Alpha-DC1734?style=for-the-badge&logo=github&logoColor=white)](#download)
 [![Windows x64](https://img.shields.io/badge/Platform-Windows%20x64-30303B?style=for-the-badge&logo=windows&logoColor=white)](#compatibility)
 [![LAN Voice](https://img.shields.io/badge/Feature-LAN%20Voice-DC1734?style=for-the-badge)](#lan-voice--rooms)
 [![MIT](https://img.shields.io/badge/License-MIT-506B84?style=for-the-badge)](LICENSE)
@@ -37,11 +37,11 @@ For two players on the same private network, PowerMix adds direct LAN voice with
 
 ## Download
 
-**[PowerMix 0.7.1 Alpha — Windows x64 Setup](https://github.com/The-Power-0/PowerMix/releases/download/v0.7.1-alpha/PowerMix-0.7.1-alpha-Setup-x64.exe)**
+**[PowerMix 0.8.0 Alpha — Windows x64 Setup](https://github.com/The-Power-0/PowerMix/releases/download/v0.8.0-alpha/PowerMix-0.8.0-alpha-Setup-x64.exe)**
 
-[GitHub Releases](https://github.com/The-Power-0/PowerMix/releases) · [Release notes & checksums](https://github.com/The-Power-0/PowerMix/releases/tag/v0.7.1-alpha)
+[GitHub Releases](https://github.com/The-Power-0/PowerMix/releases) · [Release notes & checksums](https://github.com/The-Power-0/PowerMix/releases/tag/v0.8.0-alpha)
 
-**Current release:** `0.7.1-alpha` retains a windowless, PowerMix-managed virtual audio companion, automatic startup, start/stop controls and endpoint branding on supported Windows installations. Existing audio timing, game continuity improvements and automatic LAN rooms are retained.
+**Current release:** `0.8.0-alpha` adds zero-lookahead microphone processing, calibration, optional voice tone and local monitoring. It retains a windowless, PowerMix-managed virtual audio companion, automatic startup, start/stop controls and endpoint branding on supported Windows installations. Existing audio timing, game continuity improvements and automatic LAN rooms are retained.
 
 [![Windows build](https://github.com/The-Power-0/PowerMix/actions/workflows/windows.yml/badge.svg?branch=development%2Fmixamp-release)](https://github.com/The-Power-0/PowerMix/actions/workflows/windows.yml)
 
@@ -125,7 +125,7 @@ LAN voice is currently unencrypted and room codes are discovery identifiers, not
 
 The internal mic feed and game capture endpoints are routing components, not devices to select for normal gameplay. Keep Windows **Listen to this device** disabled on them to avoid feedback.
 
-The 0.7.1 companion advertises branded USB product and terminal names. The elevated attach broker also attempts to rename the Windows endpoint description using the optional version-specific Windows naming policy and verifies the result. Windows can retain old adapter labels (especially after an upgrade); either name is accepted for routing. No signed driver modification is needed. If a cached label persists, Windows Sound settings also supports manual renaming.
+The existing 0.7.1 companion advertises branded USB product and terminal names. The elevated attach broker also attempts to rename the Windows endpoint description using the optional version-specific Windows naming policy and verifies the result. Windows can retain old adapter labels (especially after an upgrade); either name is accepted for routing. No signed driver modification is needed. If a cached label persists, Windows Sound settings also supports manual renaming.
 
 **Stop mixing** releases the physical audio streams while leaving managed virtual devices available. **Stop virtual audio** explicitly stops the managed companion when idle; exiting PowerMix also closes its owned companion. A separately started companion is not taken over. An unexpected termination triggers a bounded recovery attempt.
 
@@ -195,3 +195,6 @@ PowerMix's own source is licensed under [MIT](LICENSE). The companion uses the u
 [The Power software family](https://github.com/The-Power-0) · [Releases](https://github.com/The-Power-0/PowerMix/releases) · [Issues](https://github.com/The-Power-0/PowerMix/issues)
 
 </div>
+
+### Microphone clarity (0.8.0)
+Start mixing and use **Auto calibrate**: type/click for three seconds, wait for the prompt, then speak normally for three seconds. If speech and noise overlap, move the microphone closer or lower its hardware gain. The gate defaults on at -38 dB; its threshold and mic gain are saved locally. Gate bypass is live, Voice tone adds optional rumble filtering, light presence EQ and compression, and Monitor plays a quiet local sidetone (off by default). Raw mic bypass excludes processing and gain, but never mute. The gate attenuates quiet noise; it cannot isolate clicks during speech. Neither the gate nor tone introduces audio buffering; the optional monitor has its own bounded local queue. The 48 kHz path, 3 ms PCM packets and existing route buffer sizes are preserved. Drift correction is smoothed, and actual missing/trimmed LAN packet transitions are tapered. Acoustic latency and perceived improvement require physical testing.

@@ -1,3 +1,10 @@
+## v0.8.0 — Voice Fidelity (alpha)
+
+- Shared capture-only adaptive soft gate with hysteresis, hold and release; adjustable mic gain/threshold, optional tone and raw bypass. No extra main-path audio buffering.
+- Two-phase noise/speech calibration, local preferences, input meter and optional local-only monitor.
+- Slew-limited LAN drift controller and short fades after packet concealment or trims; preserve 48 kHz, 3 ms PCM and route buffer sizes.
+- Capture clipping and LAN continuity diagnostics. Physical validation remains pending.
+
 ## v0.7.1 — Virtual audio endpoint naming repair (alpha)
 
 - Advertise branded USB product and per-direction physical terminal strings in the user-mode companion; retain existing USB VID/PID, serials, topology, timing, transport and signed driver.
