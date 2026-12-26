@@ -4,6 +4,7 @@
 #include <shellapi.h>
 #include <objbase.h>
 #include "virtual_audio.hpp"
+#include "room.hpp"
 #include <algorithm>
 #include <memory>
 #include <string>
@@ -15,14 +16,14 @@
 #include <fstream>
 
 namespace {
-enum { ID_START=100, ID_STOP, ID_REFRESH, ID_MUTE, ID_LAN, ID_GAME, ID_CHAT, ID_MASTER, ID_MIC, ID_PREPARE, ID_REPORT };
+enum { ID_START=100, ID_STOP, ID_REFRESH, ID_MUTE, ID_LAN, ID_GAME, ID_CHAT, ID_MASTER, ID_MIC, ID_PREPARE, ID_REPORT, ID_ROOM_MODE, ID_NEW_ROOM };
 constexpr UINT WM_ROUTE_DONE=WM_APP+1;
 struct App {
-    HWND combo[2]{}, status{}, start{}, refresh{}, prepare{}, mute{}, lan{}, local{}, peer{}, level[4]{}, value[4]{};
+    HWND combo[2]{}, status{}, start{}, refresh{}, prepare{}, mute{}, lan{}, local{}, peer{}, room{}, room_mode{}, new_room{}, level[4]{}, value[4]{};
     std::vector<pm::Endpoint> endpoints;
     pm::LocalRouteControls controls;
     std::thread worker;
-    bool running=false, closing=false, lan_enabled=false;
+    bool running=false, closing=false, lan_enabled=false, auto_room=true;
     HWND window{}; UINT dpi=96;
     HFONT normal{}, section{}, caption_font{};
     HBRUSH panel{}, background{}, field{};
@@ -89,7 +90,12 @@ void ui_state(){
     EnableWindow(app.start,app.running?(!app.closing&&!app.controls.stop.load()):idle&&ready);
     SetWindowTextW(app.start,app.running?(app.controls.stop.load()?L"Stopping...":L"Stop mixing"):L"Start mixing");
     EnableWindow(app.refresh,idle);EnableWindow(app.prepare,idle&&virtual_count()!=3&&!app.prepare_ticks);EnableWindow(app.lan,idle);
-    EnableWindow(app.local,idle&&app.lan_enabled);EnableWindow(app.peer,idle&&app.lan_enabled);
+    EnableWindow(app.local,idle&&app.lan_enabled&&!app.auto_room);EnableWindow(app.peer,idle&&app.lan_enabled&&!app.auto_room);
+    ShowWindow(app.local,app.auto_room?SW_HIDE:SW_SHOW);ShowWindow(app.peer,app.auto_room?SW_HIDE:SW_SHOW);
+    ShowWindow(app.room,app.auto_room?SW_SHOW:SW_HIDE);ShowWindow(app.new_room,app.auto_room?SW_SHOW:SW_HIDE);
+    EnableWindow(app.room,idle&&app.lan_enabled);EnableWindow(app.new_room,idle&&app.lan_enabled);
+    EnableWindow(app.room_mode,idle&&app.lan_enabled);
+    SetWindowTextW(app.room_mode,app.auto_room?L"Auto room":L"Manual IP");
     for(HWND c:app.combo)EnableWindow(c,idle);
     SetWindowTextW(app.mute,app.controls.muted.load()?L"Unmute mic":L"Mute mic");
     SetWindowTextW(app.lan,app.lan_enabled?L"LAN voice  |  Enabled":L"LAN voice  |  Off");
@@ -159,11 +165,16 @@ void start_route(HWND h){
     }
     bool use_lan=checked(app.lan);pm::VoiceConfig cfg;cfg.local=text(app.local);cfg.peer=text(app.peer);cfg.seconds=0;
     if(use_lan){
-        if(!pm::voice_private_ip(cfg.local)||!pm::voice_private_ip(cfg.peer)||cfg.local==cfg.peer){MessageBoxW(h,L"Enter distinct private IPv4 addresses for both PCs.",L"LAN configuration",MB_OK|MB_ICONWARNING);return;}
-        if(MessageBoxW(h,L"Start microphone and unencrypted peer-to-peer voice on this trusted private LAN? No audio is sent until a peer session is established.",L"Start PowerMix LAN",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
+        if(app.auto_room){
+            cfg.room=pm::normalize_room(text(app.room));
+            if(cfg.room.empty()){MessageBoxW(h,L"Enter a room name/code (1–16 letters, digits or hyphens).",L"LAN configuration",MB_OK|MB_ICONWARNING);return;}
+            SetWindowTextW(app.room,widen(cfg.room).c_str());
+        }else if(!pm::voice_private_ip(cfg.local)||!pm::voice_private_ip(cfg.peer)||cfg.local==cfg.peer){MessageBoxW(h,L"Enter distinct private IPv4 addresses for both PCs.",L"LAN configuration",MB_OK|MB_ICONWARNING);return;}
+        auto confirm=app.auto_room?L"Automatically connect to one other PowerMix PC using this room code? Voice is unencrypted; room codes are not authentication. Use only on a trusted private LAN.":L"Start microphone and unencrypted peer-to-peer voice on this trusted private LAN? No audio is sent until a peer session is established.";
+        if(MessageBoxW(h,confirm,L"Start PowerMix LAN",MB_YESNO|MB_ICONQUESTION)!=IDYES)return;
     }
     app.prepare_ticks=0;
-    for(auto p:{&app.controls.game_peak,&app.controls.chat_peak,&app.controls.output_peak,&app.controls.mic_peak})p->store(0);app.controls.stop=false;app.controls.ready=false;app.controls.connected=false;app.running=true;ui_state();
+    for(auto p:{&app.controls.game_peak,&app.controls.chat_peak,&app.controls.output_peak,&app.controls.mic_peak})p->store(0);app.controls.stop=false;app.controls.room_status=0;app.controls.ready=false;app.controls.connected=false;app.running=true;ui_state();
     status(L"Opening exclusive audio devices...");
     try{
         app.worker=std::thread([h,a=ep[0],b=ep[1],c=ep[2],d=ep[3],e=ep[4],cfg,use_lan]{
@@ -186,7 +197,11 @@ void create_controls(HWND h){
     }
     app.prepare=make(h,L"BUTTON",L"Prepare virtual audio",BS_OWNERDRAW|WS_TABSTOP,44,350,234,35,ID_PREPARE);
     app.refresh=make(h,L"BUTTON",L"Refresh devices",BS_OWNERDRAW|WS_TABSTOP,290,350,132,35,ID_REFRESH);
-    app.lan=make(h,L"BUTTON",L"LAN voice  |  Off",BS_OWNERDRAW|WS_TABSTOP,44,410,378,36,ID_LAN);
+    app.lan=make(h,L"BUTTON",L"LAN voice  |  Off",BS_OWNERDRAW|WS_TABSTOP,44,410,240,36,ID_LAN);
+    app.room_mode=make(h,L"BUTTON",L"Auto room",BS_OWNERDRAW|WS_TABSTOP,294,410,128,36,ID_ROOM_MODE);
+    app.room=make(h,L"EDIT",L"HOME",WS_BORDER|WS_TABSTOP|ES_AUTOHSCROLL|ES_UPPERCASE,44,479,232,32);
+    SendMessageW(app.room,EM_SETLIMITTEXT,16,0);
+    app.new_room=make(h,L"BUTTON",L"New code",BS_OWNERDRAW|WS_TABSTOP,286,479,136,32,ID_NEW_ROOM);
     app.local=make(h,L"EDIT",L"",WS_BORDER|WS_TABSTOP|ES_AUTOHSCROLL,44,479,180,32);
     app.peer=make(h,L"EDIT",L"",WS_BORDER|WS_TABSTOP|ES_AUTOHSCROLL,242,479,180,32);
     SendMessageW(app.local,EM_SETLIMITTEXT,15,0);SendMessageW(app.peer,EM_SETLIMITTEXT,15,0);
@@ -221,8 +236,9 @@ void paint(HWND h){
     label(dc,cable?L"Virtual audio  /  Ready":app.prepare_ticks?L"Virtual audio  /  Preparing":L"Virtual audio  /  Setup required",box(44,300,378,24),app.normal,cable?green:ink);
     label(dc,L"CS2: output Cable 01  /  microphone Cable 02",box(44,326,378,20),app.caption_font,muted);
     fill(dc,box(44,397,378,1),border);
-    label(dc,L"This PC IPv4",box(44,453,180,23),app.caption_font,muted);label(dc,L"Peer IPv4",box(242,453,180,23),app.caption_font,muted);
-    label(dc,L"Trusted private network only",box(44,520,378,21),app.caption_font,muted);
+    if(app.auto_room)label(dc,L"Room code  /  same on both PCs",box(44,453,378,23),app.caption_font,muted);
+    else {label(dc,L"This PC IPv4",box(44,453,180,23),app.caption_font,muted);label(dc,L"Peer IPv4",box(242,453,180,23),app.caption_font,muted);}
+    label(dc,app.auto_room?L"Automatic two-PC pairing on trusted LAN":L"Trusted private network only",box(44,520,378,21),app.caption_font,muted);
     label(dc,L"Mixer",box(478,110,376,29),app.section,ink);
     const wchar_t* names[]={L"Game",L"Voice chat",L"Master output",L"Microphone"};
     for(int i=0;i<4;++i){int y=155+i*92;
@@ -272,6 +288,14 @@ void timer(HWND h){
     }
     if(app.running&&!app.closing&&!app.controls.stop.load()){
         const wchar_t* msg=app.controls.ready.load()?(app.lan_enabled?(app.controls.connected.load()?L"Mixing game and LAN voice.":L"Mixing locally. Waiting for LAN peer."):L"Mixing local game audio and microphone."):L"Opening exclusive audio devices...";
+        if(app.controls.ready&&app.lan_enabled&&app.auto_room&&!app.controls.connected){
+            switch(app.controls.room_status.load()){
+                case 1:msg=L"Mixing locally. Discovering room peer...";break;
+                case 2:msg=L"Multiple peers in room. Use a unique room code.";break;
+                case 3:msg=L"Mixing locally. Connecting to room peer...";break;
+                case 4:msg=L"Discovery unavailable. Stop and use manual IP.";break;
+            }
+        }
         if(app.status_text!=msg){status(msg);auto r=box(690,27,186,34);InvalidateRect(h,&r,FALSE);}
     }
 }
@@ -300,6 +324,8 @@ LRESULT CALLBACK proc(HWND h,UINT m,WPARAM w,LPARAM l){
                 case ID_PREPARE:prepare_virtual(h);break;
                 case ID_MUTE:app.controls.muted=!app.controls.muted.load();break;
                 case ID_LAN:app.lan_enabled=!app.lan_enabled;break;
+                case ID_ROOM_MODE:if(!app.running)app.auto_room=!app.auto_room;break;
+                case ID_NEW_ROOM:if(!app.running){try{SetWindowTextW(app.room,widen(pm::generate_room_code()).c_str());}catch(...){status(L"Could not generate room code.");}}break;
                 case ID_REPORT:open_reports(h);break;
                 case 200:case 201:if(HIWORD(w)==CBN_SELCHANGE){pm::Endpoint ep[5];status(selected(ep)?L"Ready to mix.":L"Complete device setup.");}break;
             }ui_state();return 0;
@@ -323,7 +349,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int show){
     app.brand=reinterpret_cast<HICON>(LoadImageW(instance,MAKEINTRESOURCEW(101),IMAGE_ICON,128,128,LR_SHARED));
     if(!RegisterClassW(&wc)){CoUninitialize();return 1;}
     app.dpi=GetDpiForSystem();RECT r=box(0,0,900,638);DWORD style=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX|WS_CLIPCHILDREN;AdjustWindowRectExForDpi(&r,style,FALSE,0,app.dpi);
-    HWND h=CreateWindowW(wc.lpszClassName,L"PowerMix 0.5.6",style,CW_USEDEFAULT,CW_USEDEFAULT,r.right-r.left,r.bottom-r.top,nullptr,nullptr,instance,nullptr);
+    HWND h=CreateWindowW(wc.lpszClassName,L"PowerMix 0.6.0",style,CW_USEDEFAULT,CW_USEDEFAULT,r.right-r.left,r.bottom-r.top,nullptr,nullptr,instance,nullptr);
     if(!h){CoUninitialize();return 1;}
     if(auto dll=LoadLibraryExW(L"dwmapi.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32)){using DwmSet=HRESULT(WINAPI*)(HWND,DWORD,LPCVOID,DWORD);auto set=reinterpret_cast<DwmSet>(GetProcAddress(dll,"DwmSetWindowAttribute"));if(set){BOOL dark=TRUE;set(h,20,&dark,sizeof(dark));}FreeLibrary(dll);}
     ShowWindow(h,show);UpdateWindow(h);

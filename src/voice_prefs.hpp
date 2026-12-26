@@ -4,7 +4,7 @@
 #include <iomanip>
 #include <cstdint>
 namespace pm {
-struct VoiceConfig {std::string local,peer;int seconds=120;bool stable=false;unsigned gain=40;};
+struct VoiceConfig {std::string local,peer;int seconds=120;bool stable=false;unsigned gain=40;std::string room;};
 struct VoicePreferences {std::wstring mic,headphones;VoiceConfig config;};
 inline bool voice_private_ip(const std::string& s){
     unsigned oct[4]{};size_t pos=0;

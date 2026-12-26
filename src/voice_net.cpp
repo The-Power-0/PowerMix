@@ -2,6 +2,9 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <bcrypt.h>
+#include <iphlpapi.h>
+#include "room.hpp"
+#include <limits>
 #include <conio.h>
 #include "voice.hpp"
 #include "virtual_audio.hpp"
@@ -111,7 +114,116 @@ void network_worker(VoiceState& state,SOCKET socket,HANDLE wake,bool persistent)
         WSAEventSelect(socket,nullptr,0);
     }catch(const std::exception& e){state.fail(std::string("Network: ")+e.what());}
 }
+struct RoomInterface {sockaddr_in local{};uint32_t address=0,mask=0;};
+RoomInterface room_interface(){
+    ULONG bytes=16*1024;
+    std::vector<unsigned char> storage(bytes);
+    const ULONG flags=GAA_FLAG_SKIP_ANYCAST|GAA_FLAG_SKIP_MULTICAST|GAA_FLAG_SKIP_DNS_SERVER|GAA_FLAG_INCLUDE_GATEWAYS;
+    auto read=[&]{return GetAdaptersAddresses(AF_INET,flags,nullptr,reinterpret_cast<IP_ADAPTER_ADDRESSES*>(storage.data()),&bytes);};
+    auto rc=read();
+    if(rc==ERROR_BUFFER_OVERFLOW&&bytes<1024*1024){storage.resize(bytes);rc=read();}
+    if(rc!=NO_ERROR)throw std::runtime_error("Could not enumerate LAN adapters");
+    RoomInterface best;uint64_t best_score=UINT64_MAX;
+    for(auto a=reinterpret_cast<IP_ADAPTER_ADDRESSES*>(storage.data());a;a=a->Next){
+        if(a->OperStatus!=IfOperStatusUp||(a->IfType!=IF_TYPE_ETHERNET_CSMACD&&a->IfType!=IF_TYPE_IEEE80211))continue;
+        for(auto u=a->FirstUnicastAddress;u;u=u->Next){
+            if(!u->Address.lpSockaddr||u->Address.lpSockaddr->sa_family!=AF_INET||!u->OnLinkPrefixLength||u->OnLinkPrefixLength>30||u->DadState!=IpDadStatePreferred)continue;
+            auto local=*reinterpret_cast<sockaddr_in*>(u->Address.lpSockaddr);
+            const uint32_t ip=ntohl(local.sin_addr.S_un.S_addr);
+            if(!lan_ip(local.sin_addr)||ip>>24==127||ip>>16==0xa9fe)continue;
+            // Prefer a LAN with a gateway, then wired Ethernet, then the route metric.
+            uint64_t score=(a->FirstGatewayAddress?0ULL:1ULL<<34)+(a->IfType==IF_TYPE_ETHERNET_CSMACD?0ULL:1ULL<<33)+a->Ipv4Metric;
+            if(score<best_score){
+                local.sin_port=htons(voice_port);
+                best={local,ip,UINT32_MAX<<(32-u->OnLinkPrefixLength)};best_score=score;
+            }
+        }
+    }
+    if(!best.address)throw std::runtime_error("No active private Ethernet or Wi-Fi IPv4 adapter found");
+    return best;
 }
+void room_worker(VoiceState& state,HANDLE wake,const std::string& room,LocalRouteControls& controls){
+    // The discovery sockets and coordinator are entirely separate from the voice socket.
+    // Local audio keeps running while this worker waits for a room member.
+    std::jthread voice_thread;
+    try{
+        NetRuntime runtime;NetSocket listener,sender,voice;
+        struct JoinBeforeSockets {
+            VoiceState& state;HANDLE wake;std::jthread& thread;
+            ~JoinBeforeSockets(){if(thread.joinable()){state.stop=true;SetEvent(wake);thread.join();}}
+        } join_before_sockets{state,wake,voice_thread};
+        const auto adapter=room_interface();
+        constexpr unsigned short discovery_port=47472;
+        sockaddr_in listen{};listen.sin_family=AF_INET;listen.sin_port=htons(discovery_port);
+        BOOL yes=TRUE;
+        checked(setsockopt(listener.s,SOL_SOCKET,SO_EXCLUSIVEADDRUSE,reinterpret_cast<const char*>(&yes),sizeof(yes)),"Room exclusive bind");
+        checked(bind(listener.s,reinterpret_cast<const sockaddr*>(&listen),sizeof(listen)),"Room listener");
+        checked(setsockopt(sender.s,SOL_SOCKET,SO_BROADCAST,reinterpret_cast<const char*>(&yes),sizeof(yes)),"Room broadcast");
+        auto source=adapter.local;source.sin_port=0;
+        checked(bind(sender.s,reinterpret_cast<const sockaddr*>(&source),sizeof(source)),"Room sender");
+        u_long nonblocking=1;
+        checked(ioctlsocket(listener.s,FIONBIO,&nonblocking),"Room nonblocking");
+        checked(ioctlsocket(sender.s,FIONBIO,&nonblocking),"Room sender nonblocking");
+        auto broadcast=listen;broadcast.sin_addr.S_un.S_addr=htonl(adapter.address|~adapter.mask);
+        const auto id=nonce();RoomMatcher match(id);
+        uint32_t locked_ip=0;uint64_t locked_id=0;bool was_online=false;
+        auto next=VClock::now();unsigned send_failures=0;
+        auto millis=[](){return uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(VClock::now().time_since_epoch()).count());};
+        try{while(!state.stop&&!controls.stop){
+            const auto now=millis();
+            const bool online=state.connected.load();
+            if(was_online&&!online)locked_id=0;
+            was_online=online;
+            for(unsigned i=0;i<64;i++){
+                char data[65]{};sockaddr_in from{};int len=sizeof(from);
+                int n=recvfrom(listener.s,data,sizeof(data),0,reinterpret_cast<sockaddr*>(&from),&len);
+                if(n==SOCKET_ERROR){auto err=WSAGetLastError();if(err==WSAEMSGSIZE)continue;if(err==WSAEWOULDBLOCK||err==WSAECONNRESET)break;checked(n,"Room receive");}
+                uint32_t ip=ntohl(from.sin_addr.S_un.S_addr);
+                RoomOffer o;
+                if(!lan_ip(from.sin_addr)||ip==adapter.address||(ip&adapter.mask)!=(adapter.address&adapter.mask)||
+                   !decode_room(std::string_view(data,size_t(n)),o)||o.room!=room||o.id==id)continue;
+                if(!locked_ip)match.observe(ip,o,now);
+                else if(ip==locked_ip&&!state.connected&&(!o.target||o.target==id))locked_id=o.id;
+            }
+            if(!locked_ip){
+                match.tick(now);controls.room_status=match.peers.size()>1?2:1;
+                if(match.mutual(now)){
+                    locked_ip=match.choice_ip;locked_id=match.chosen;
+                    sockaddr_in peer=adapter.local;peer.sin_addr.S_un.S_addr=htonl(locked_ip);
+                    bind_voice(voice.s,adapter.local);
+                    checked(connect(voice.s,reinterpret_cast<const sockaddr*>(&peer),sizeof(peer)),"Room voice connect");
+                    controls.room_status=3;
+                    voice_thread=std::jthread([&]{network_worker(state,voice.s,wake,true);});
+                }
+            }
+            if(VClock::now()>=next){
+                // Keep announcing the selected room even while connected, so the same
+                // peer can rediscover us after restarting. Other peers are never substituted.
+                uint64_t target=locked_ip?locked_id:match.target(now);
+                auto out=encode_room({room,id,target});
+                int sent=sendto(sender.s,out.data(),int(out.size()),0,reinterpret_cast<const sockaddr*>(&broadcast),sizeof(broadcast));
+                if(sent==int(out.size()))send_failures=0;
+                else if(++send_failures>=6)throw std::runtime_error("Room broadcast unavailable");
+                next=VClock::now()+std::chrono::milliseconds(500);
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }}catch(const std::exception&){
+            controls.room_status=4;
+            // A failed control socket must not tear down a working voice/audio route.
+            if(!voice_thread.joinable())return;
+            while(!state.stop&&!controls.stop)std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        state.stop=true;SetEvent(wake);
+        if(voice_thread.joinable())voice_thread.join();
+    }catch(const std::exception&){
+        // If discovery failed before voice started, don't interrupt the working local mixer.
+        controls.room_status=4;
+        if(voice_thread.joinable()){state.stop=true;SetEvent(wake);voice_thread.join();}
+    }
+}
+
+}
+std::string generate_room_code(){return "PM-"+room_hex(nonce()).substr(0,12);}
 std::vector<std::string> discover_voice_peers(const std::string& local){
     NetRuntime runtime;NetSocket socket;auto a=voice_address(local);bind_voice(socket.s,a);
     BOOL yes=TRUE;checked(setsockopt(socket.s,SOL_SOCKET,SO_BROADCAST,reinterpret_cast<char*>(&yes),sizeof(yes)),"Discovery broadcast");
@@ -200,18 +312,26 @@ std::string mix_session(const Endpoint& mic,const Endpoint& hp,const Endpoint& g
     struct Reset {LocalRouteControls& c;~Reset(){c.ready=false;c.connected=false;}} reset{controls};
     if(!cfg)return virtual_audio_test(mic,hp,game,feed,vmic,600,100,&controls);
     NetRuntime runtime;NetSocket socket;
-    auto local=voice_address(cfg->local),peer=voice_address(cfg->peer);
-    if(local.sin_addr.S_un.S_addr==peer.sin_addr.S_un.S_addr)throw std::runtime_error("Select the other PC's IPv4 address");
-    bind_voice(socket.s,local);checked(connect(socket.s,reinterpret_cast<const sockaddr*>(&peer),sizeof(peer)),"Voice UDP connect");
+    const auto room=normalize_room(cfg->room);
+    if(!cfg->room.empty()&&room.empty())throw std::runtime_error("Invalid LAN room code");
+    if(room.empty()){
+        auto local=voice_address(cfg->local),peer=voice_address(cfg->peer);
+        if(local.sin_addr.S_un.S_addr==peer.sin_addr.S_un.S_addr)throw std::runtime_error("Select the other PC's IPv4 address");
+        bind_voice(socket.s,local);checked(connect(socket.s,reinterpret_cast<const sockaddr*>(&peer),sizeof(peer)),"Voice UDP connect");
+    }
     VoiceState state;state.muted=controls.muted.load();NetEvent wake;
-    std::jthread network([&]{network_worker(state,socket.s,wake.h,true);});
+    controls.room_status=room.empty()?0:1;
+    std::jthread network([&]{
+        if(room.empty())network_worker(state,socket.s,wake.h,true);
+        else room_worker(state,wake.h,room,controls);
+    });
     std::string result;
     try{result=virtual_audio_test(mic,hp,game,feed,vmic,600,100,&controls,&state,wake.h);}
     catch(...){state.stop=true;SetEvent(wake.h);network.join();throw;}
     state.stop=true;SetEvent(wake.h);network.join();
     if(!state.error.empty())throw std::runtime_error(state.error);
     std::ostringstream report;
-    report<<"{\"route\":"<<result<<",\"lan\":{\"connections\":"<<state.connections.load()
+    report<<"{\"route\":"<<result<<",\"lan\":{\"auto_room\":"<<(room.empty()?"false":"true")<<",\"room_status\":"<<controls.room_status.load()<<",\"connections\":"<<state.connections.load()
       <<",\"disconnects\":"<<state.disconnects.load()<<",\"sent_packets\":"<<state.sent.load()
       <<",\"received_packets\":"<<state.received.load()<<",\"concealed\":"<<state.concealed.load()
       <<",\"capture_queue_drops\":"<<state.capture_drop.load()<<",\"jitter_ms\":"<<number(state.jitter_ms.load())<<"}}";

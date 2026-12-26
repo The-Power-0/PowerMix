@@ -1,4 +1,4 @@
-# PowerMix 0.5.6 Windows validation (not yet performed)
+# PowerMix 0.6.0 Windows validation (not yet performed)
 
 Use a noncritical Windows 10/11 x64 test machine or VM first. The installer is an alpha application package; a privately signed build is not publicly trusted code signing. It downloads a pinned USB/IP vendor package and requires valid Authenticode plus normal kernel code integrity; it does not change Windows security configuration. The first-party driver is retired. Private self-signed builds require independent certificate trust; the published alpha remains unsigned.
 
@@ -18,9 +18,16 @@ First fire individual shots separated by 1–2 seconds, listen to each decay, th
 Repeat the 0.5.1 local-only CS2 test for at least two minutes of sustained game sound. Compare audible robotic artifacts, gunshot/footstep responsiveness and stereo direction. Save last-mix-report.json after stopping normally. Check timing.effective_frames_per_second, maximum packet/event gaps, game/mic buffer underruns, drops, startup waiting and target. Inactive loopback may legitimately stop delivering packets. Check microphone independently, including mute/unmute and game/chat exclusion. No acoustic latency claim from software counters.
 
 ## Two-PC LAN
-1. On Lenovo and Acer use the same 0.5.6 build, explicit LAN voice, correct local/peer IPs; allow only Windows Private firewall access. LAN voice is plaintext/unauthenticated; never port-forward.
+1. On Lenovo and Acer use the same 0.6.0 build, explicit LAN voice, correct local/peer IPs; allow only Windows Private firewall access. LAN voice is plaintext/unauthenticated; never port-forward.
 2. Play in offline practice; verify game and chat levels independently, no game or chat into virtual mic, no accidental sidetone. Mute affects both LAN and virtual mic.
 3. Disconnect one peer and confirm continuing local game/mic; reconnect and confirm clean voice resumption. Verify both local reports, audio artifacts and frame timing.
 4. Run 30–60 minutes while playing on both PCs; compare frame-time distributions and sound glitches with baseline. Test sleep/resume and unplug/replug. Repeat after reboot. Quantify latency acoustically rather than adding buffer periods.
 
 Passing CI means software compiles and deterministic tests pass, not that this checklist passed. A public release requires a validated driver installation path, actual endpoint operation, isolation and sustained CS2 performance.
+
+## Automatic room discovery
+
+1. On the same trusted Ethernet LAN, enable LAN voice on both PCs, select Auto room and leave HOME on both. Start one PC first; game output should continue while searching. Start the second and approve LAN voice; verify connected status and two-way voice.
+2. Stop the second PC; first PC must continue local playback. Restart the second with the same IP and code; confirm reconnection without moving physical devices.
+3. Generate a new code on one PC, enter it on the other, and confirm the separate room pairs. Mismatched codes should not connect. With three waiting PCs in the same room, verify ambiguity prevents an arbitrary selection; use distinct codes for separate rooms.
+4. Confirm Manual IP still connects. Verify no game audio cuts and no new driver installation on a healthy existing dependency. Room codes and voice are unencrypted; allow Private firewall access only.
