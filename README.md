@@ -8,7 +8,7 @@
 
 Native Windows game-audio mixing and ultra-low-latency peer-to-peer LAN voice — built for the way you play together.
 
-[![Download](https://img.shields.io/badge/Download-0.7.0%20Alpha-DC1734?style=for-the-badge&logo=github&logoColor=white)](#download)
+[![Download](https://img.shields.io/badge/Download-0.9.0%20Alpha-DC1734?style=for-the-badge&logo=github&logoColor=white)](#download)
 [![Windows x64](https://img.shields.io/badge/Platform-Windows%20x64-30303B?style=for-the-badge&logo=windows&logoColor=white)](#compatibility)
 [![LAN Voice](https://img.shields.io/badge/Feature-LAN%20Voice-DC1734?style=for-the-badge)](#lan-voice--rooms)
 [![MIT](https://img.shields.io/badge/License-MIT-506B84?style=for-the-badge)](LICENSE)
@@ -37,15 +37,15 @@ For two players on the same private network, PowerMix adds direct LAN voice with
 
 ## Download
 
-**[PowerMix 0.7.0 Alpha — Windows x64 Setup](https://github.com/The-Power-0/PowerMix/releases/download/v0.7.0-alpha/PowerMix-0.7.0-alpha-Setup-x64.exe)**
+**[PowerMix 0.9.0 Alpha — Windows x64 Setup](https://github.com/The-Power-0/PowerMix/releases/download/v0.9.0-alpha/PowerMix-0.9.0-alpha-Setup-x64.exe)**
 
-[GitHub Releases](https://github.com/The-Power-0/PowerMix/releases) · [Release notes & checksums](https://github.com/The-Power-0/PowerMix/releases/tag/v0.7.0-alpha)
+[GitHub Releases](https://github.com/The-Power-0/PowerMix/releases) · [Release notes & checksums](https://github.com/The-Power-0/PowerMix/releases/tag/v0.9.0-alpha)
 
-**Current release:** `0.7.0-alpha` introduces a windowless, PowerMix-managed virtual audio companion, automatic startup, start/stop controls and endpoint branding on supported Windows installations. Existing audio timing, game continuity improvements and automatic LAN rooms are retained.
+**Current release:** `0.9.0-alpha` introduces Audio Studio: independent three-band game, voice and microphone EQ, persistent curves, four starting profiles and optional game/chat peak protection. The Original profile bypasses new DSP; existing microphone gate, calibration, sidetone and playback clock recovery remain intact.
 
 [![Windows build](https://github.com/The-Power-0/PowerMix/actions/workflows/windows.yml/badge.svg?branch=development%2Fmixamp-release)](https://github.com/The-Power-0/PowerMix/actions/workflows/windows.yml)
 
-The [0.7.0 release workflow](https://github.com/The-Power-0/PowerMix/actions/runs/51987600588) passed native Windows compilation, automated regression tests, companion tests, dependency verification and private signing. This is an **alpha test release**, not a certified or publicly trusted Windows application. Physical endpoint renaming, crash recovery and combined in-game audio performance still require verification.
+The [0.9.0 release workflow](https://github.com/The-Power-0/PowerMix/actions/runs/52076281740) passed native Windows compilation, automated regression tests, companion tests, dependency verification and private signing. This is an **alpha test release**, not a certified or publicly trusted Windows application. Physical endpoint renaming, crash recovery and combined in-game audio performance still require verification.
 
 <details>
 <summary><strong>Installer, signature and dependency details</strong></summary>
@@ -62,6 +62,7 @@ The [0.7.0 release workflow](https://github.com/The-Power-0/PowerMix/actions/run
 | Feature | Experience |
 | --- | --- |
 | **Game & voice mixer** | Independent game, LAN chat, master output and microphone gain, with live level meters and microphone mute. |
+| **Audio Studio** | Independent game, received voice and microphone EQ, live profiles, optional peak protection and a flat bypass. |
 | **Exclusive headset audio** | Dedicated WASAPI streams for the selected physical headphone and microphone devices, where supported. |
 | **Direct LAN voice** | Peer-to-peer two-PC communication designed to minimize buffering and network overhead. No central voice server. |
 | **Automatic rooms** | Join the same room code on two LAN-connected PCs, or select manual IPv4 pairing. |
