@@ -8,7 +8,7 @@
 
 Native Windows game-audio mixing and ultra-low-latency peer-to-peer LAN voice — built for the way you play together.
 
-[![Download](https://img.shields.io/badge/Download-0.10.0%20Alpha-DC1734?style=for-the-badge&logo=github&logoColor=white)](#download)
+[![Download](https://img.shields.io/badge/Download-0.12.0%20Alpha-DC1734?style=for-the-badge&logo=github&logoColor=white)](#download)
 [![Windows x64](https://img.shields.io/badge/Platform-Windows%20x64-30303B?style=for-the-badge&logo=windows&logoColor=white)](#compatibility)
 [![LAN Voice](https://img.shields.io/badge/Feature-LAN%20Voice-DC1734?style=for-the-badge)](#lan-voice--rooms)
 [![MIT](https://img.shields.io/badge/License-MIT-506B84?style=for-the-badge)](LICENSE)
@@ -37,15 +37,15 @@ For two players on the same private network, PowerMix adds direct LAN voice with
 
 ## Download
 
-**[PowerMix 0.10.0 Alpha — Windows x64 Setup](https://github.com/The-Power-0/PowerMix/releases/download/v0.10.0-alpha/PowerMix-0.10.0-alpha-Setup-x64.exe)**
+**[PowerMix 0.12.0 Alpha — Windows x64 Setup](https://github.com/The-Power-0/PowerMix/releases/download/v0.12.0-alpha/PowerMix-0.12.0-alpha-Setup-x64.exe)**
 
-[GitHub Releases](https://github.com/The-Power-0/PowerMix/releases) · [Release notes & checksums](https://github.com/The-Power-0/PowerMix/releases/tag/v0.10.0-alpha)
+[GitHub Releases](https://github.com/The-Power-0/PowerMix/releases) · [Release notes & checksums](https://github.com/The-Power-0/PowerMix/releases/tag/v0.12.0-alpha)
 
-**Current release:** `0.10.0-alpha` introduces Advanced Mixing: a dedicated game/chat balance slider, optional voice ducking, persistent room/peer listening volume, automatic executable-based game mixers and global shortcuts. Audio Studio and the existing low-latency routing remain intact.
+**Current release:** `0.12.0-alpha` introduces Competitive Mode with automatic CS2 detection, background meter suspension and engine health telemetry. Connection Intelligence adds LAN recovery, peer locking and network diagnostics. Advanced Mixing, Audio Studio and the existing low-latency routing remain intact.
 
 [![Windows build](https://github.com/The-Power-0/PowerMix/actions/workflows/windows.yml/badge.svg?branch=development%2Fmixamp-release)](https://github.com/The-Power-0/PowerMix/actions/workflows/windows.yml)
 
-The [0.10.0 release workflow](https://github.com/The-Power-0/PowerMix/actions/runs/52139730619) passed native Windows compilation, automated regression tests, companion tests, dependency verification and private signing. This is an **alpha test release**, not a certified or publicly trusted Windows application. Physical endpoint renaming, crash recovery and combined in-game audio performance still require verification.
+The [0.12.0 release workflow](https://github.com/The-Power-0/PowerMix/actions/runs/52166679867) passed native Windows compilation, automated regression tests, companion tests, dependency verification and private signing. This is an **alpha test release**, not a certified or publicly trusted Windows application. Physical endpoint renaming, crash recovery and combined in-game audio performance still require verification.
 
 <details>
 <summary><strong>Installer, signature and dependency details</strong></summary>
@@ -62,6 +62,8 @@ The [0.10.0 release workflow](https://github.com/The-Power-0/PowerMix/actions/ru
 | Feature | Experience |
 | --- | --- |
 | **Game & voice mixer** | Independent game, LAN chat, master output and microphone gain, with live level meters and microphone mute. |
+| **Competitive Mode** | Automatically reduces background GUI and meter work while CS2 runs, with engine health telemetry. |
+| **Connection Intelligence** | Automatic LAN and recognized audio-route recovery, peer locking, RTT and jitter diagnostics. |
 | **Advanced Mixing** | Game/chat balance, per-room peer volume, voice ducking, automatic mixer profiles and global shortcuts. |
 | **Audio Studio** | Independent game, received voice and microphone EQ, live profiles, optional peak protection and a flat bypass. |
 | **Exclusive headset audio** | Dedicated WASAPI streams for the selected physical headphone and microphone devices, where supported. |
