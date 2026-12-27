@@ -83,6 +83,7 @@ class VoiceDuck {
     unsigned hold=0;
 public:
     float process(float chat,float depth) noexcept {
+        if(depth==0&&gain==1.f){envelope=0;hold=0;return 1.f;}
         if(!std::isfinite(depth))depth=0;
         depth=std::clamp(depth,0.f,.6f);
         if(depth==0&&gain==1.f){envelope=0;hold=0;return 1.f;}

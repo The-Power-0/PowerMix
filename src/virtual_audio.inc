@@ -5,6 +5,7 @@
 #include "playback_health.hpp"
 #include "route_buffer.hpp"
 #include "connection_health.hpp"
+#include "competitive.hpp"
 #include <conio.h>
 #include <mutex>
 namespace pm {
@@ -163,6 +164,7 @@ void route_capture(Stream& s,RouteRun& run,RouteStats& stats,RoutePipe* pipe,Loc
                 if(sidetone&&monitoring!=was_monitoring){sidetone->clear();was_monitoring=monitoring;}
                 if(muted!=was_muted){if(pipe)pipe->clear();offset=0;was_muted=muted;}
             }
+            const bool show_meter=microphone&&settings.meters_enabled.load(std::memory_order_relaxed);
             uint64_t signal=0;float mic_peak=0,raw_peak=0;
             for(UINT32 i=0;i<n;++i){
                 StereoFrame f{};
@@ -174,7 +176,7 @@ void route_capture(Stream& s,RouteRun& run,RouteStats& stats,RoutePipe* pipe,Loc
                     if(!muted){stats.raw_mic_max=std::max(stats.raw_mic_max,std::abs(raw));if(std::abs(raw)>=.999f)++stats.mic_clipped;}
                     f[0]=f[1]=processor.process(raw,muted);
                     if(!muted&&!raw_bypass)f[0]=f[1]=mix_sample(mic_eq.process({f[0]})[0]);
-                    raw_peak=std::max(raw_peak,processor.detector());mic_peak=std::max(mic_peak,std::abs(f[0]));
+                    if(show_meter){raw_peak=std::max(raw_peak,processor.detector());mic_peak=std::max(mic_peak,std::abs(f[0]));}
                     if(!muted&&!processor.gate_open())++stats.mic_gated;
                 }
                 if(std::abs(f[0])>.00001f||std::abs(f[1])>.00001f)++signal;
@@ -182,9 +184,14 @@ void route_capture(Stream& s,RouteRun& run,RouteStats& stats,RoutePipe* pipe,Loc
                 scratch[i]=f;
             }
             check(s.capture->ReleaseBuffer(n),"Route capture release");
-            if(microphone){publish_peak(settings.mic_peak,mic_peak);publish_peak(settings.raw_mic_peak,raw_peak);settings.gate_open=!muted&&processor.gate_open();
+            if(microphone){if(show_meter){publish_peak(settings.mic_peak,mic_peak);publish_peak(settings.raw_mic_peak,raw_peak);}settings.gate_open=!muted&&processor.gate_open();
                 if(sidetone&&was_monitoring&&n&&!settings.muted.load())sidetone->write(scratch.data(),n);}
             if(n)stats.capture_packet(n,flags,pos,signal);
+            if(microphone&&n&&(stats.packets==1||stats.packets%16==0)){
+                settings.mic_live_frames.store(stats.frames,std::memory_order_relaxed);
+                settings.mic_live_discontinuities.store(stats.discontinuities,std::memory_order_relaxed);
+                settings.mic_progress_ms.store(steady_millis(),std::memory_order_release);
+            }
             // A flagged capture packet is still usable. Count discontinuities
             // but don't discard previously queued good samples.
             if(pipe&&n&&!muted)pipe->write(scratch.data(),n);
@@ -250,7 +257,7 @@ bool route_render(Stream& s,RouteRun& run,RouteStats& stats,RoutePipe& pipe,Loca
         else stats.last_event=stats.last_packet=Clock::now();
         settings.playback_period_us=static_cast<unsigned>(ms(quantum,voice_rate)*1000);
         settings.playback_timer=s.timer_driven;
-        settings.playback_recovering=false;
+        settings.playback_recovering=false;settings.render_cadence_permille=0;settings.render_progress_ms=0;
     }else if(!run.start(s,stats))return true;
     if(headphone&&voice){voice->render_ms=ms(quantum,voice_rate);voice->render_ready=true;}
     const auto begun=Clock::now();auto next_clock=begun;bool unhealthy=false;
@@ -265,7 +272,10 @@ bool route_render(Stream& s,RouteRun& run,RouteStats& stats,RoutePipe& pipe,Loca
         attempt->submit_ratio=elapsed>0?attempt->submitted/(elapsed*voice_rate):0;
         attempt->clock_ratio=clock->ratio();attempt->clock_samples=clock->samples;attempt->clock_errors=clock->errors;attempt->clock_regressions=clock->regressions;
         const auto windows=attempt->cadence.windows;
-        if(attempt->cadence.observe(elapsed,attempt->submitted)){attempt->reason="unsustainable_submission_cadence";return true;}
+        const bool unhealthy_cadence=attempt->cadence.observe(elapsed,attempt->submitted);
+        if(attempt->cadence.windows!=windows)
+            settings.render_cadence_permille.store(static_cast<unsigned>(std::clamp(attempt->cadence.last_ratio,0.,10.)*1000.),std::memory_order_relaxed);
+        if(unhealthy_cadence){attempt->reason="unsustainable_submission_cadence";return true;}
         if(s.timer_driven&&attempt->cadence.windows!=windows){
             const auto empty=attempt->zero_padding-last_zero_padding;last_zero_padding=attempt->zero_padding;
             padding_bad_windows=empty>=3?padding_bad_windows+1:0;
@@ -309,17 +319,23 @@ bool route_render(Stream& s,RouteRun& run,RouteStats& stats,RoutePipe& pipe,Loca
         const bool monitor_on=sidetone&&settings.mic_monitor.load()&&!settings.muted.load();
         if(monitor_on&&!sidetone->try_read(monitor_scratch.data(),n))++stats.monitor_lock_misses;
         BYTE* data=nullptr;check(s.render->GetBuffer(n,&data),"Route render buffer");
+        const bool show_meter=headphone&&settings.meters_enabled.load(std::memory_order_relaxed);
         float gp=0,cp=0,op=0;
         for(UINT32 i=0;i<n;++i){
             auto f=scratch[i];
-            if(headphone){const float chat=live?chat_eq.process({rate.sample(playout)/32768.f})[0]:0;f=game_eq.process(f);gp=std::max(gp,std::max(std::abs(f[0]),std::abs(f[1])));cp=std::max(cp,std::abs(chat));auto mixed=mix.mix({f[0],f[1]},chat,protect);f={mixed.left,mixed.right};if(monitor_on&&!settings.muted.load()&&settings.mic_monitor.load()){const float side=monitor_scratch[i][0]*.18f;f={mix_sample(f[0]+side),mix_sample(f[1]+side)};}op=std::max(op,std::max(std::abs(f[0]),std::abs(f[1])));}
+            if(headphone){const float chat=live?chat_eq.process({rate.sample(playout)/32768.f})[0]:0;f=game_eq.process(f);if(show_meter){gp=std::max(gp,std::max(std::abs(f[0]),std::abs(f[1])));cp=std::max(cp,std::abs(chat));}auto mixed=mix.mix({f[0],f[1]},chat,protect);f={mixed.left,mixed.right};if(monitor_on&&!settings.muted.load()&&settings.mic_monitor.load()){const float side=monitor_scratch[i][0]*.18f;f={mix_sample(f[0]+side),mix_sample(f[1]+side)};}if(show_meter)op=std::max(op,std::max(std::abs(f[0]),std::abs(f[1])));}
             else if(muted||settings.muted.load())f={};
             auto* p=data+size_t(i)*w->nBlockAlign;
             if(fast_pcm16){const int16_t pcm[2]={playback_pcm16(f[0]),playback_pcm16(f[1])};std::memcpy(p,pcm,sizeof pcm);}
             else {encode(p,w,f[0]);encode(p+w->wBitsPerSample/8,w,f[1]);}
         }
         check(s.render->ReleaseBuffer(n,0),"Route render release");stats.packet(n);
-        if(headphone){publish_peak(settings.game_peak,gp);publish_peak(settings.chat_peak,cp);publish_peak(settings.output_peak,op);}
+        if(show_meter){publish_peak(settings.game_peak,gp);publish_peak(settings.chat_peak,cp);publish_peak(settings.output_peak,op);}
+        if(headphone&&(stats.packets==1||stats.packets%16==0)){
+            settings.render_live_frames.store(stats.frames,std::memory_order_relaxed);
+            settings.render_live_lock_misses.store(stats.render_lock_misses,std::memory_order_relaxed);
+            settings.render_progress_ms.store(steady_millis(),std::memory_order_release);
+        }
         if(headphone&&voice){
             voice->render_frames=stats.frames;voice->queue_frames=playout.queued_frames();voice->concealed=base_concealed+playout.concealed;
             voice->target_packets=playout.target;voice->late=base_late+playout.late;voice->duplicates=base_duplicates+playout.duplicate;
@@ -404,6 +420,8 @@ std::string virtual_audio_test(const Endpoint& mic,const Endpoint& headphones,co
         throw std::runtime_error("Select two physical devices and a supported, distinct virtual route");
     LocalRouteControls cli;cli.game_gain=gain;cli.master_gain=100;cli.mic_gate=false;
     auto& settings=controls?*controls:cli;
+    settings.mic_progress_ms=0;settings.render_progress_ms=0;settings.render_cadence_permille=0;
+    settings.mic_live_frames=0;settings.render_live_frames=0;settings.mic_live_discontinuities=0;settings.render_live_lock_misses=0;
     settings.playback_recoveries=0;settings.playback_period_us=0;settings.playback_recovering=false;settings.playback_timer=false;
     RouteRun run;RoutePipe game_pipe(4800,1200,2400,true),mic_pipe(2880,480,1440),sidetone(1440,240,720);
     RouteStats game_stats,keepalive_stats,mic_stats,hp_stats,feed_stats,monitor_stats;HeadphoneRun hp_run;
@@ -474,11 +492,12 @@ std::string virtual_audio_test(const Endpoint& mic,const Endpoint& headphones,co
     for(auto& thread:threads)if(thread.joinable())thread.join();
     if(!run.error.empty())throw std::runtime_error(run.error);
     const auto& g=game_pipe.buffer;const auto& m=mic_pipe.buffer;
-    std::ostringstream o;o<<"{\"version\":\"0.11.0\",\"route_workers\":"<<threads.size()
+    std::ostringstream o;o<<"{\"version\":\"0.12.0\",\"route_workers\":"<<threads.size()
         <<",\"mic_processing\":{\"raw_peak\":"<<number(mic_stats.raw_mic_max)<<",\"clipped_samples\":"<<mic_stats.mic_clipped<<",\"gated_samples\":"<<mic_stats.mic_gated<<",\"threshold_db\":"<<settings.gate_db.load()<<",\"additional_buffer_frames\":0}"
         <<",\"advanced_mix\":{\"balance\":"<<settings.balance.load()<<",\"peer_gain_percent\":"<<settings.peer_gain.load()<<",\"duck_percent\":"<<settings.duck_depth.load()<<",\"additional_buffer_frames\":0}"
         <<",\"audio_studio\":{\"game_eq\":"<<settings.game_eq.load()<<",\"chat_eq\":"<<settings.chat_eq.load()<<",\"mic_eq\":"<<settings.mic_eq.load()<<",\"peak_protection\":"<<(settings.peak_protection.load()?"true":"false")<<",\"additional_buffer_frames\":0}"
-        <<",\"audio_retries\":"<<settings.audio_retries.load()<<",\"playback_recoveries\":"<<settings.playback_recoveries.load()<<",\"playback_attempts\":[";
+        <<",\"competitive\":{\"active_at_stop\":"<<(settings.competitive_active.load()?"true":"false")<<",\"ui_timer_ms\":"<<settings.ui_timer_ms.load()<<",\"ui_ticks\":"<<settings.ui_ticks.load()<<",\"quiet_ticks\":"<<settings.ui_quiet_ticks.load()<<",\"meter_suspends\":"<<settings.meter_suspends.load()<<"}"
+        <<",\"audio_retries\":<<settings.audio_retries.load()<<",\"playback_recoveries\":"<<settings.playback_recoveries.load()<<",\"playback_attempts\":[";
     for(size_t i=0;i<hp_run.attempts.size();++i){if(i)o<<",";o<<hp_run.attempts[i].json();}
     o<<"]"<<",\"game_source\":\"wasapi_loopback_with_silent_keepalive\",\"game_keepalive_frames\":"<<keepalive_stats.frames
         <<",\"game_frames\":"<<game_stats.frames<<",\"physical_mic_frames\":"<<mic_stats.frames

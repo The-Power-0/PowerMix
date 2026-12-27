@@ -7,6 +7,7 @@
 #include <commdlg.h>
 #include "advanced_mix.hpp"
 #include "connection_health.hpp"
+#include "competitive.hpp"
 #include "virtual_audio.hpp"
 #include "virtual_identity.hpp"
 #include "room.hpp"
@@ -26,7 +27,7 @@
 #include <iomanip>
 
 namespace {
-enum { ID_START=100, ID_STOP, ID_REFRESH, ID_MUTE, ID_LAN, ID_GAME, ID_CHAT, ID_MASTER, ID_MIC, ID_PREPARE, ID_REPORT, ID_ROOM_MODE, ID_NEW_ROOM, ID_GATE, ID_TONE, ID_BYPASS, ID_MONITOR, ID_CALIBRATE, ID_GATE_DB, ID_STUDIO, ID_ADVANCED, ID_BALANCE };
+enum { ID_START=100, ID_STOP, ID_REFRESH, ID_MUTE, ID_LAN, ID_GAME, ID_CHAT, ID_MASTER, ID_MIC, ID_PREPARE, ID_REPORT, ID_ROOM_MODE, ID_NEW_ROOM, ID_GATE, ID_TONE, ID_BYPASS, ID_MONITOR, ID_CALIBRATE, ID_GATE_DB, ID_STUDIO, ID_ADVANCED, ID_BALANCE, ID_PERFORMANCE };
 constexpr UINT WM_ROUTE_DONE=WM_APP+1;
 struct App {
     HWND combo[2]{}, status{}, start{}, refresh{}, prepare{}, mute{}, lan{}, local{}, peer{}, room{}, room_mode{}, new_room{}, level[4]{}, value[4]{};
@@ -35,8 +36,10 @@ struct App {
     std::thread worker;
     bool running=false, closing=false, lan_enabled=false, auto_room=true;
     HWND window{}; UINT dpi=96;
-    HWND advanced{},balance{},balance_value{};
-    pm::AdvancedMixPreferences mix_prefs;std::string active_game,active_peer;unsigned mix_save_ticks=0,game_poll=0;bool hotkeys_registered=false;
+    HWND advanced{},balance{},balance_value{},performance{};
+    pm::CompetitiveMode perf_mode=pm::CompetitiveMode::auto_cs2;bool cs2_running=false,ui_quiet=false;unsigned timer_ms=0;
+    uint64_t next_process_poll=0,next_companion_poll=0,next_health_ui=0,mix_save_due=0;std::wstring performance_text;
+    pm::AdvancedMixPreferences mix_prefs;std::string active_game,active_peer;bool hotkeys_registered=false;
     HWND gate{},tone{},bypass{},monitor{},calibrate{},studio{},threshold{},threshold_value{},mic_detail{};
     unsigned cal_tick=0,raw_peak=0;bool calibrating=false;
     std::array<unsigned,30> cal_noise{},cal_speech{};
@@ -49,7 +52,7 @@ struct App {
     unsigned prepare_ticks=0;
     HFONT heading{};
     HICON brand{}; // Shared resource, loaded once at startup.
-    HANDLE companion{}, companion_input{}; bool companion_wanted=false; unsigned recovery_attempts=0, poll_ticks=0;
+    HANDLE companion{}, companion_input{}; bool companion_wanted=false; unsigned recovery_attempts=0;
 };
 App app;
 std::wstring widen(const std::string& s){
@@ -79,6 +82,71 @@ HWND make(HWND p,LPCWSTR cls,LPCWSTR caption,DWORD style,int x,int y,int w,int h
 }
 void status(const wchar_t* msg){if(app.status_text!=msg){app.status_text=msg;SetWindowTextW(app.status,msg);}}
 std::filesystem::path data_dir(){wchar_t path[32768]{};DWORD n=GetEnvironmentVariableW(L"LOCALAPPDATA",path,32768);return n&&n<32768?std::filesystem::path(path)/L"PowerMix":std::filesystem::path{};}
+void load_performance(){
+    try{auto dir=data_dir();if(dir.empty())return;std::ifstream in(dir/L"competitive-settings.txt");
+        std::string magic,extra;unsigned mode=0;if(in>>magic>>mode&&magic=="PMCOMP1"&&mode<=2&&!(in>>extra))app.perf_mode=static_cast<pm::CompetitiveMode>(mode);
+    }catch(...){}
+}
+void save_performance(){
+    try{auto dir=data_dir();if(dir.empty())return;std::filesystem::create_directories(dir);auto temp=dir/L"competitive.tmp",target=dir/L"competitive-settings.txt";
+        std::ofstream out(temp,std::ios::trunc);out<<"PMCOMP1 "<<static_cast<unsigned>(app.perf_mode)<<'\n';out.close();if(out)MoveFileExW(temp.c_str(),target.c_str(),MOVEFILE_REPLACE_EXISTING);
+    }catch(...){}
+}
+void update_ui_plan(HWND h){
+    if(!app.performance)return;
+    const HWND fg=GetForegroundWindow();
+    const bool foreground=fg&&(fg==h||GetAncestor(fg,GA_ROOTOWNER)==h);
+    const auto plan=pm::competitive_plan(app.perf_mode,app.cs2_running,foreground,IsIconic(h)!=FALSE,
+        app.running,app.calibrating,app.prepare_ticks!=0,app.running&&!app.controls.ready.load());
+    app.controls.competitive_active=plan.active;
+    const bool old=app.controls.meters_enabled.load(std::memory_order_relaxed);
+    if(old!=plan.meters){
+        app.controls.meters_enabled.store(false,std::memory_order_relaxed);
+        for(auto p:{&app.controls.game_peak,&app.controls.chat_peak,&app.controls.output_peak,&app.controls.mic_peak,&app.controls.raw_mic_peak})p->exchange(0,std::memory_order_relaxed);
+        for(unsigned& peak:app.peaks)peak=0;app.raw_peak=0;
+        if(plan.meters)app.controls.meters_enabled.store(true,std::memory_order_relaxed);
+        else if(app.running)++app.controls.meter_suspends;
+        if(!IsIconic(h))InvalidateRect(h,nullptr,FALSE);
+    }
+    if(app.ui_quiet!=plan.quiet){app.ui_quiet=plan.quiet;app.next_health_ui=0;
+        if(plan.quiet&&app.running){app.lan_text=L"Meters paused  |  Audio engine continues";if(!IsIconic(h)){auto r=box(109,58,570,23);InvalidateRect(h,&r,FALSE);}}
+    }
+    if(plan.timer_ms!=app.timer_ms&&SetTimer(h,1,plan.timer_ms,nullptr)){
+        app.timer_ms=plan.timer_ms;app.controls.ui_timer_ms=plan.timer_ms;
+    }
+    const wchar_t* caption=plan.active?(plan.quiet?L"Competitive: Quiet":L"Competitive: Active"):
+        app.perf_mode==pm::CompetitiveMode::auto_cs2?L"Competitive: Auto":app.perf_mode==pm::CompetitiveMode::always?L"Competitive: On":L"Competitive: Off";
+    if(app.performance_text!=caption){app.performance_text=caption;SetWindowTextW(app.performance,caption);}
+}
+const wchar_t* health_name(pm::AudioHealth grade){
+    switch(grade){
+        case pm::AudioHealth::idle:return L"Idle";
+        case pm::AudioHealth::starting:return L"Starting";
+        case pm::AudioHealth::recovering:return L"Recovering";
+        case pm::AudioHealth::warming:return L"Measuring";
+        case pm::AudioHealth::progressing:return L"Audio progressing";
+        case pm::AudioHealth::delayed:return L"Progress delayed";
+        case pm::AudioHealth::cadence_warning:return L"Cadence warning";
+    }return L"Unknown";
+}
+pm::AudioHealth health_grade(){
+    auto& c=app.controls;
+    const auto mic=c.mic_progress_ms.load(std::memory_order_acquire),render=c.render_progress_ms.load(std::memory_order_acquire);
+    return pm::audio_health(app.running,c.ready.load(),c.audio_recovering.load()||c.playback_recovering.load(),
+        pm::steady_millis(),mic,render,c.render_cadence_permille.load());
+}
+std::wstring engine_details(){
+    auto& c=app.controls;std::wostringstream out;out<<std::fixed<<std::setprecision(2);
+    out<<L"Engine: "<<health_name(health_grade())<<L"\nHeadphone period: "<<c.playback_period_us.load()/1000.0<<L" ms"
+       <<L"\nSubmission cadence: "<<(c.render_cadence_permille.load()?std::to_wstring(c.render_cadence_permille.load()/10.0)+L"%":L"Measuring")
+       <<L"\nMicrophone / render frames: "<<c.mic_live_frames.load()<<L" / "<<c.render_live_frames.load()
+       <<L"\nCapture discontinuities: "<<c.mic_live_discontinuities.load()<<L"\nRender lock misses: "<<c.render_live_lock_misses.load()
+       <<L"\nHeadphone / route reopen attempts: "<<c.playback_recoveries.load()<<L" / "<<c.audio_retries.load()
+       <<L"\nUI timer: "<<c.ui_timer_ms.load()<<L" ms  |  Meters: "<<(c.meters_enabled?L"Live":L"Paused")
+       <<L"\nUI ticks / quiet ticks: "<<c.ui_ticks.load()<<L" / "<<c.ui_quiet_ticks.load()
+       <<L"\n\nAudio progress is not measured acoustic latency or guaranteed glitch-free output.";
+    return out.str();
+}
 // Advanced Mix persistence and process detection are UI-thread only.
 pm::AdvancedMixProfile current_mix(){
     return {app.controls.game_gain.load(),app.controls.chat_gain.load(),app.controls.master_gain.load(),app.controls.duck_depth.load(),app.controls.balance.load()};
@@ -87,10 +155,10 @@ void remember_mix(){
     const auto p=current_mix();
     if(app.active_game.empty())app.mix_prefs.base=p;
     else if(auto it=app.mix_prefs.games.find(app.active_game);it!=app.mix_prefs.games.end())it->second=p;
-    app.mix_save_ticks=10;
+    app.mix_save_due=GetTickCount64()+1000;
 }
 void save_advanced(){
-    app.mix_save_ticks=0;
+    app.mix_save_due=0;
     try{auto dir=data_dir();if(dir.empty())return;std::filesystem::create_directories(dir);
         auto temp=dir/L"advanced-mix.tmp",target=dir/L"advanced-mix.txt";
         std::ofstream out(temp,std::ios::trunc|std::ios::binary);out<<pm::encode_advanced_mix(app.mix_prefs);
@@ -133,15 +201,18 @@ std::string ascii_executable(std::wstring_view value){
 }
 void ui_state();
 void poll_game(){
-    if(!app.mix_prefs.automatic||app.mix_prefs.games.empty()||app.closing)return;
+    const bool profiles=app.mix_prefs.automatic&&!app.mix_prefs.games.empty();
+    const bool detect=app.perf_mode==pm::CompetitiveMode::auto_cs2&&app.running;
+    if((!profiles&&!detect)||app.closing)return;
     HANDLE snap=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);
     if(snap==INVALID_HANDLE_VALUE)return; // Never restore on an enumeration failure.
     PROCESSENTRY32W entry{};entry.dwSize=sizeof(entry);std::set<std::string> running;
-    BOOL ok=Process32FirstW(snap,&entry);DWORD error=ERROR_SUCCESS;
-    if(ok){do{auto name=ascii_executable(entry.szExeFile);if(app.mix_prefs.games.contains(name))running.insert(std::move(name));}
+    BOOL ok=Process32FirstW(snap,&entry);DWORD error=ERROR_SUCCESS;bool cs2=false;
+    if(ok){do{if(lstrcmpiW(entry.szExeFile,L"cs2.exe")==0)cs2=true;if(profiles){auto name=ascii_executable(entry.szExeFile);if(app.mix_prefs.games.contains(name))running.insert(std::move(name));}}
         while(Process32NextW(snap,&entry));error=GetLastError();}
     else error=GetLastError();
     CloseHandle(snap);if(!ok||error!=ERROR_NO_MORE_FILES)return;
+    app.cs2_running=cs2;update_ui_plan(app.window);if(!profiles)return;
     auto next=pm::select_mix_game(app.mix_prefs.games,running,app.active_game);
     if(next==app.active_game)return;
     remember_mix();app.active_game=next;
@@ -149,7 +220,7 @@ void poll_game(){
 }
 void enable_auto(bool on){
     if(!on&&!app.active_game.empty()){remember_mix();app.active_game.clear();apply_mix(app.mix_prefs.base);}
-    app.mix_prefs.automatic=on;app.game_poll=0;
+    app.mix_prefs.automatic=on;app.next_process_poll=0;
     if(on)poll_game();
     save_advanced();
 }
@@ -195,6 +266,24 @@ std::wstring connection_details(){
        <<L"\n\nQueue and jitter are not measured end-to-end latency.";
     return out.str();
 }
+void performance_menu(HWND h){
+    HMENU menu=CreatePopupMenu();if(!menu)return;
+    const wchar_t* modes[]={L"Off",L"Automatic when CS2 runs",L"Always during mixing"};
+    for(unsigned i=0;i<3;++i)AppendMenuW(menu,MF_STRING|(static_cast<unsigned>(app.perf_mode)==i?MF_CHECKED:0),1300+i,modes[i]);
+    AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+    AppendMenuW(menu,MF_STRING,1310,L"Save current CS2 mixer profile");
+    AppendMenuW(menu,MF_STRING|(app.mix_prefs.automatic?MF_CHECKED:0),1311,L"Auto-switch saved game mixers");
+    AppendMenuW(menu,MF_STRING,1312,L"Audio engine health...");
+    RECT r{};GetWindowRect(app.performance,&r);UINT cmd=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_NONOTIFY|TPM_RIGHTALIGN,r.right,r.bottom,0,h,nullptr);DestroyMenu(menu);
+    if(cmd>=1300&&cmd<=1302){app.perf_mode=static_cast<pm::CompetitiveMode>(cmd-1300);app.cs2_running=false;app.next_process_poll=0;
+        save_performance();poll_game();}
+    else if(cmd==1310){
+        if(app.mix_prefs.games.size()>=16&&!app.mix_prefs.games.contains("cs2.exe")){MessageBoxW(h,L"Remove an older profile before saving CS2.",L"Game profile",MB_OK|MB_ICONINFORMATION);return;}
+        app.mix_prefs.games["cs2.exe"]=current_mix();app.next_process_poll=0;save_advanced();
+    }else if(cmd==1311)enable_auto(!app.mix_prefs.automatic);
+    else if(cmd==1312)MessageBoxW(h,engine_details().c_str(),L"PowerMix engine health",MB_OK|MB_ICONINFORMATION);
+    update_ui_plan(h);
+}
 void advanced_menu(HWND h){
     HMENU menu=CreatePopupMenu();if(!menu)return;
     HMENU duck=CreatePopupMenu(),peers=CreatePopupMenu(),games=CreatePopupMenu(),remove=CreatePopupMenu();
@@ -232,7 +321,7 @@ void advanced_menu(HWND h){
         auto exe=cmd==1031?std::string("cs2.exe"):choose_game(h);
         if(exe.empty())return;
         if(app.mix_prefs.games.size()>=16&&!app.mix_prefs.games.contains(exe)){MessageBoxW(h,L"Remove an older profile before saving another.",L"Game profile",MB_OK|MB_ICONINFORMATION);return;}
-        app.mix_prefs.games[exe]=current_mix();app.game_poll=0;
+        app.mix_prefs.games[exe]=current_mix();app.next_process_poll=0;
     }else if(cmd>=1100&&cmd<1100+names.size()&&!app.mix_prefs.automatic){apply_mix(app.mix_prefs.games.at(names[cmd-1100]));remember_mix();}
     else if(cmd>=1200&&cmd<1200+names.size()){
         const auto name=names[cmd-1200];if(name==app.active_game){app.active_game.clear();apply_mix(app.mix_prefs.base);}
@@ -365,7 +454,7 @@ void ui_state(){
     EnableWindow(app.monitor,app.running&&app.controls.ready&&!app.closing);
     EnableWindow(app.calibrate,app.running&&app.controls.ready&&!app.closing&&!app.controls.muted);
     SetWindowTextW(app.calibrate,app.calibrating?L"Cancel":L"Auto calibrate");
-    InvalidateRect(app.window,nullptr,FALSE);
+    update_ui_plan(app.window);InvalidateRect(app.window,nullptr,FALSE);
 }
 void refresh(HWND h){
     try {
@@ -450,6 +539,7 @@ void start_route(HWND h){
     }
     app.active_peer=use_lan?pm::mix_peer_key(app.auto_room,app.auto_room?cfg.room:cfg.peer):std::string{};
     app.controls.peer_gain=saved_peer_gain(app.active_peer);
+    app.controls.ui_ticks=0;app.controls.ui_quiet_ticks=0;app.controls.meter_suspends=0;app.next_process_poll=0;app.next_health_ui=0;
     app.controls.locked_room_ip=0;app.controls.audio_retries=0;app.controls.audio_recovering=false;
     app.controls.lan_retry_ms=app.controls.lan_failures=app.controls.lan_jitter_us=app.controls.lan_rtt_us=app.controls.lan_queue_frames=app.controls.lan_target_packets=0;
     app.controls.lan_connections=app.controls.lan_disconnects=app.controls.lan_received=app.controls.lan_missing=app.controls.lan_concealed=app.controls.lan_send_drops=app.controls.lan_receive_drops=0;
@@ -503,12 +593,13 @@ void create_controls(HWND h){
     app.local=make(h,L"EDIT",L"",WS_BORDER|WS_TABSTOP|ES_AUTOHSCROLL,44,479,180,32);
     app.peer=make(h,L"EDIT",L"",WS_BORDER|WS_TABSTOP|ES_AUTOHSCROLL,242,479,180,32);
     SendMessageW(app.local,EM_SETLIMITTEXT,15,0);SendMessageW(app.peer,EM_SETLIMITTEXT,15,0);
-    load_mic();load_studio();load_advanced();auto& initial=app.mix_prefs.base;int init[]={int(initial.game),int(initial.chat),int(initial.master),int(app.controls.mic_gain.load())};
+    load_mic();load_studio();load_advanced();load_performance();auto& initial=app.mix_prefs.base;int init[]={int(initial.game),int(initial.chat),int(initial.master),int(app.controls.mic_gain.load())};
     for(int i=0;i<4;++i){int y=155+i*92;
         app.level[i]=make(h,TRACKBAR_CLASSW,L"",TBS_NOTICKS|WS_TABSTOP,478,y+38,376,35,ID_GAME+i);
         SendMessageW(app.level[i],TBM_SETRANGE,TRUE,MAKELPARAM(0,i==2?100:200));SendMessageW(app.level[i],TBM_SETPOS,TRUE,init[i]);
         app.value[i]=make(h,L"STATIC",L"",SS_RIGHT,780,y,74,24);
     }
+    app.performance=make(h,L"Competitive: Auto",BS_OWNERDRAW|WS_TABSTOP,690,63,186,25,ID_PERFORMANCE);
     app.advanced=make(h,L"BUTTON",L"Advanced",BS_OWNERDRAW|WS_TABSTOP,678,108,176,32,ID_ADVANCED);
     app.balance=make(h,TRACKBAR_CLASSW,L"",TBS_NOTICKS|WS_TABSTOP,548,511,200,30,ID_BALANCE);
     SendMessageW(app.balance,TBM_SETRANGE,TRUE,MAKELPARAM(0,200));
@@ -533,10 +624,17 @@ void create_controls(HWND h){
     app.start=make(h,L"BUTTON",L"Start mixing",BS_OWNERDRAW|WS_TABSTOP,746,726,130,42,ID_START);
     levels();update_balance();refresh(h);
     if(app.mix_prefs.hotkeys&&!register_shortcuts(h)){app.mix_prefs.hotkeys=false;save_advanced();status(L"Keyboard shortcuts unavailable; enable again from Advanced.");}
-    if(app.mix_prefs.automatic)poll_game();SetTimer(h,1,100,nullptr);
+    if(app.mix_prefs.automatic)poll_game();update_ui_plan(h);
 }
+void draw_meter(HDC dc,RECT track,unsigned peak){
+    fill(dc,track,input);track.right=track.left+MulDiv(track.right-track.left,static_cast<int>(peak),1000);fill(dc,track,peak>=950?accent:green);
+}
+bool contains_rect(RECT outer,RECT inner){return outer.left<=inner.left&&outer.right>=inner.right&&outer.top<=inner.top&&outer.bottom>=inner.bottom;}
 void paint(HWND h){
-    PAINTSTRUCT ps{};HDC dc=BeginPaint(h,&ps);RECT client{};GetClientRect(h,&client);fill(dc,client,bg);
+    PAINTSTRUCT ps{};HDC dc=BeginPaint(h,&ps);
+    for(int i=0;i<5;++i){auto r=i==4?box(492,692,362,5):box(478,184+i*92,376,6);
+        if(contains_rect(r,ps.rcPaint)){draw_meter(dc,r,i==4?app.raw_peak:app.peaks[i]);EndPaint(h,&ps);return;}}
+    RECT client{};GetClientRect(h,&client);fill(dc,client,bg);
     if(app.brand)DrawIconEx(dc,px(24),px(8),app.brand,px(76),px(76),0,nullptr,DI_NORMAL);
     label(dc,L"PowerMix",box(108,12,500,45),app.heading,ink);
     label(dc,app.lan_text.empty()?L"Game audio  /  LAN voice  /  Audio Studio":app.lan_text.c_str(),box(109,58,570,23),app.normal,muted);
@@ -562,15 +660,13 @@ void paint(HWND h){
     const wchar_t* names[]={L"Game",L"Voice chat",L"Master output",L"Microphone"};
     for(int i=0;i<4;++i){int y=155+i*92;
         label(dc,names[i],box(478,y,285,24),app.normal,ink);
-        RECT track=box(478,y+29,376,6);fill(dc,track,input);
-        RECT signal=track;signal.right=signal.left+MulDiv(track.right-track.left,static_cast<int>(app.peaks[i]),1000);
-        fill(dc,signal,app.peaks[i]>=950?accent:green);
+        draw_meter(dc,box(478,y+29,376,6),app.peaks[i]);
     }
     label(dc,L"Balance",box(478,511,68,30),app.caption_font,muted);
     rounded(dc,box(24,568,852,144),card,border,14);
     label(dc,L"Microphone clarity",box(44,578,310,27),app.section,ink);
     label(dc,L"Threshold",box(44,651,128,30),app.normal,muted);
-    auto meter=box(492,692,362,5);fill(dc,meter,input);meter.right=meter.left+MulDiv(meter.right-meter.left,int(app.raw_peak),1000);fill(dc,meter,app.raw_peak>=950?accent:green);
+    draw_meter(dc,box(492,692,362,5),app.raw_peak);
     EndPaint(h,&ps);
 }
 void draw_item(const DRAWITEMSTRUCT& d){
@@ -585,7 +681,7 @@ void draw_item(const DRAWITEMSTRUCT& d){
     }
     if(d.CtlType!=ODT_BUTTON)return;
     bool primary=d.CtlID==ID_START;bool active=(d.CtlID==ID_MUTE&&app.controls.muted.load())||(d.CtlID==ID_LAN&&app.lan_enabled)||(d.CtlID==ID_GATE&&app.controls.mic_gate)||(d.CtlID==ID_TONE&&app.controls.mic_tone)||(d.CtlID==ID_BYPASS&&app.controls.mic_bypass)||(d.CtlID==ID_MONITOR&&app.controls.mic_monitor);
-    fill(dc,r,d.CtlID==ID_START||d.CtlID==ID_MUTE||d.CtlID==ID_REPORT?bg:card);
+    fill(dc,r,d.CtlID==ID_START||d.CtlID==ID_MUTE||d.CtlID==ID_REPORT||d.CtlID==ID_PERFORMANCE?bg:card);
     COLORREF color=disabled?input:primary||active?accent:input;if(d.itemState&ODS_SELECTED)color=RGB(104,48,61);
     rounded(dc,r,color,focus?ink:primary&&!disabled?accent:border,9);
     wchar_t caption[128]{};GetWindowTextW(d.hwndItem,caption,128);label(dc,caption,r,app.normal,disabled?muted:ink,DT_CENTER|DT_VCENTER|DT_SINGLELINE);
@@ -606,11 +702,14 @@ void meter_update(HWND h){
         if(next!=app.peaks[i]){app.peaks[i]=next;auto r=box(478,184+i*92,376,6);InvalidateRect(h,&r,FALSE);}}
 }
 void timer(HWND h){
-    if(app.mix_save_ticks&&!--app.mix_save_ticks)save_advanced();
-    if(app.mix_prefs.automatic&&++app.game_poll>=20){app.game_poll=0;poll_game();}
-    meter_update(h);
-    auto raw=app.controls.raw_mic_peak.exchange(0,std::memory_order_relaxed);
-    app.raw_peak=app.running?std::max(raw,app.raw_peak*2/3):0;
+    const auto now=GetTickCount64();
+    if(app.mix_save_due&&now>=app.mix_save_due)save_advanced();
+    if(now>=app.next_process_poll){app.next_process_poll=now+2000;poll_game();}
+    update_ui_plan(h);
+    if(app.running){++app.controls.ui_ticks;if(app.ui_quiet)++app.controls.ui_quiet_ticks;}
+    const bool meters=app.controls.meters_enabled.load(std::memory_order_relaxed);
+    unsigned raw=0;const unsigned previous_raw=app.raw_peak;
+    if(meters){meter_update(h);raw=app.controls.raw_mic_peak.exchange(0,std::memory_order_relaxed);app.raw_peak=app.running?std::max(raw,app.raw_peak*2/3):0;}
     if(app.calibrating){
         if(!app.running||!app.controls.ready||app.controls.muted||app.controls.stop){app.calibrating=false;app.cal_message=L"Calibration cancelled.";ui_state();}
         else{
@@ -629,7 +728,8 @@ void timer(HWND h){
             }
         }
     }
-    if(app.message_ticks&&!--app.message_ticks)app.cal_message.clear();
+    if(app.message_ticks){app.message_ticks-=std::min(app.message_ticks,std::max(1u,app.timer_ms/100u));if(!app.message_ticks)app.cal_message.clear();}
+    if(!app.ui_quiet||app.calibrating){
     std::wstring detail;
     if(app.calibrating)detail=app.cal_tick<30?L"Type/click now; do not speak.":app.cal_tick<40?L"Get ready to speak...":L"Speak normally now.";
     else if(!app.cal_message.empty())detail=app.cal_message;
@@ -637,10 +737,11 @@ void timer(HWND h){
     else detail=app.controls.muted?L"Mic muted":app.controls.mic_bypass?L"Raw / processing bypassed":!app.controls.mic_gate?L"Gate disabled":app.controls.gate_open?L"Gate open / voice passing":L"Gate closed / noise attenuated";
     wchar_t current[128]{};GetWindowTextW(app.mic_detail,current,128);
     if(detail!=current)SetWindowTextW(app.mic_detail,detail.c_str());
-    auto meter=box(492,692,362,5);InvalidateRect(h,&meter,FALSE);
+    if(previous_raw!=app.raw_peak){auto meter=box(492,692,362,5);InvalidateRect(h,&meter,FALSE);}
+    }
     static bool was_ready=false;bool ready=app.running&&app.controls.ready.load();
     if(ready!=was_ready){was_ready=ready;ui_state();}
-    if(app.companion&&++app.poll_ticks>=10){app.poll_ticks=0;
+    if(app.companion&&now>=app.next_companion_poll){app.next_companion_poll=now+1000;
         if(WaitForSingleObject(app.companion,0)==WAIT_OBJECT_0){close_companion();
             if(app.running){app.controls.stop=true;status(L"Virtual audio exited; stopping route.");}
             else {refresh(h);if(app.companion_wanted&&app.recovery_attempts++==0)prepare_virtual(h,true);else status(L"Virtual audio stopped unexpectedly. Press Start virtual audio.");}
@@ -651,12 +752,15 @@ void timer(HWND h){
         --app.prepare_ticks;if(app.prepare_ticks%10==0){refresh(h);bool branded=true;for(auto role:pm::cable_roles){auto p=pm::unique_cable(app.endpoints,role);if(!p||!pm::branded_endpoint(*p))branded=false;}
             if(branded)app.prepare_ticks=0;else if(virtual_count()==3){if(app.prepare_ticks>150)app.prepare_ticks=150;status(app.prepare_ticks?L"Virtual audio available; checking endpoint names...":L"Virtual audio ready with original names.");}else if(app.prepare_ticks)status(L"Waiting for virtual audio. Approve the administrator prompt.");else status(L"Virtual audio not detected. Stop and retry.");ui_state();}
     }
-    std::wstring lan_line;
-    if(app.running&&app.lan_enabled&&app.controls.connected){
-        std::wostringstream line;line<<std::fixed<<std::setprecision(1)<<L"LAN jitter "<<app.controls.lan_jitter_us.load()/1000.0<<L" ms  |  Queue "<<app.controls.lan_queue_frames.load()/48.0<<L" ms  |  Sequence gaps "<<app.controls.lan_missing.load();
-        lan_line=line.str();
+    if(!app.ui_quiet&&now>=app.next_health_ui){app.next_health_ui=now+1000;
+        std::wstring line;
+        if(app.running){std::wostringstream out;out<<std::fixed<<std::setprecision(1)<<health_name(health_grade());
+            if(app.controls.playback_period_us)out<<L"  |  Output period "<<app.controls.playback_period_us.load()/1000.0<<L" ms";
+            if(app.lan_enabled&&app.controls.connected)out<<L"  |  LAN jitter "<<app.controls.lan_jitter_us.load()/1000.0<<L" ms";
+            line=out.str();
+        }
+        if(line!=app.lan_text){app.lan_text=std::move(line);auto r=box(109,58,570,23);InvalidateRect(h,&r,FALSE);}
     }
-    if(lan_line!=app.lan_text){app.lan_text=std::move(lan_line);auto r=box(109,58,570,23);InvalidateRect(h,&r,FALSE);}
     if(app.running&&!app.closing&&!app.controls.stop.load()){
         const wchar_t* msg=app.controls.ready.load()?(app.lan_enabled?(app.controls.connected.load()?L"Mixing game and LAN voice.":L"Mixing locally. Waiting for LAN peer."):L"Mixing local game audio and microphone."):L"Opening exclusive audio devices...";
         if(app.controls.ready&&app.lan_enabled&&app.auto_room&&!app.controls.connected){
@@ -693,6 +797,7 @@ LRESULT CALLBACK proc(HWND h,UINT m,WPARAM w,LPARAM l){
             else if(reinterpret_cast<HWND>(l)==app.balance){update_balance();remember_mix();}
             else {levels();remember_mix();}return 0;
         case WM_HOTKEY:shortcut(static_cast<int>(w));return 0;
+        case WM_ACTIVATE:case WM_SIZE:if(app.performance){app.next_health_ui=0;update_ui_plan(h);}break;
         case WM_TIMER:timer(h);return 0;
         case WM_COMMAND:
             if(app.closing)return 0;
@@ -706,6 +811,7 @@ LRESULT CALLBACK proc(HWND h,UINT m,WPARAM w,LPARAM l){
                 case ID_BYPASS:app.controls.mic_bypass=!app.controls.mic_bypass.load();app.cal_message.clear();break;
                 case ID_STUDIO:studio_menu(h);break;
                 case ID_ADVANCED:advanced_menu(h);break;
+                case ID_PERFORMANCE:performance_menu(h);break;
                 case ID_MONITOR:app.controls.mic_monitor=!app.controls.mic_monitor.load();break;
                 case ID_CALIBRATE:
                     if(app.calibrating){app.calibrating=false;app.cal_message=L"Calibration cancelled.";}
@@ -720,7 +826,7 @@ LRESULT CALLBACK proc(HWND h,UINT m,WPARAM w,LPARAM l){
                 case 200:case 201:if(HIWORD(w)==CBN_SELCHANGE){pm::Endpoint ep[5];status(selected(ep)?L"Ready to mix.":L"Complete device setup.");}break;
             }ui_state();return 0;
         case WM_ROUTE_DONE:{
-            std::unique_ptr<std::string> result(reinterpret_cast<std::string*>(l));if(app.worker.joinable())app.worker.join();app.running=false;app.active_peer.clear();app.controls.mic_monitor=false;app.calibrating=false;app.cal_message.clear();save_mic();
+            std::unique_ptr<std::string> result(reinterpret_cast<std::string*>(l));if(app.worker.joinable())app.worker.join();app.running=false;app.cs2_running=false;app.lan_text.clear();app.active_peer.clear();app.controls.mic_monitor=false;app.calibrating=false;app.cal_message.clear();save_mic();
             ui_state();status(w?L"Stopped. Physical devices released.":L"Audio route failed. Check devices and retry.");
             if(w&&result){try{auto dir=data_dir();if(!dir.empty()){std::filesystem::create_directories(dir);std::ofstream report(dir/L"last-mix-report.json",std::ios::binary|std::ios::trunc);report<<*result;if(report)status(L"Stopped. Session report saved.");}}catch(...){}}
             if(app.closing){DestroyWindow(h);return 0;}
@@ -741,7 +847,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int show){
     app.brand=reinterpret_cast<HICON>(LoadImageW(instance,MAKEINTRESOURCEW(101),IMAGE_ICON,128,128,LR_SHARED));
     if(!RegisterClassW(&wc)){CoUninitialize();return 1;}
     app.dpi=GetDpiForSystem();RECT r=box(0,0,900,790);DWORD style=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX|WS_CLIPCHILDREN;AdjustWindowRectExForDpi(&r,style,FALSE,0,app.dpi);
-    HWND h=CreateWindowW(wc.lpszClassName,L"PowerMix 0.11.0",style,CW_USEDEFAULT,CW_USEDEFAULT,r.right-r.left,r.bottom-r.top,nullptr,nullptr,instance,nullptr);
+    HWND h=CreateWindowW(wc.lpszClassName,L"PowerMix 0.12.0",style,CW_USEDEFAULT,CW_USEDEFAULT,r.right-r.left,r.bottom-r.top,nullptr,nullptr,instance,nullptr);
     if(!h){CoUninitialize();return 1;}
     if(auto dll=LoadLibraryExW(L"dwmapi.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32)){using DwmSet=HRESULT(WINAPI*)(HWND,DWORD,LPCVOID,DWORD);auto set=reinterpret_cast<DwmSet>(GetProcAddress(dll,"DwmSetWindowAttribute"));if(set){BOOL dark=TRUE;set(h,20,&dark,sizeof(dark));}FreeLibrary(dll);}
     ShowWindow(h,show);UpdateWindow(h);prepare_virtual(h,true);

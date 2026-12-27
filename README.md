@@ -8,7 +8,7 @@
 
 Native Windows game-audio mixing and ultra-low-latency peer-to-peer LAN voice — built for the way you play together.
 
-[![Download](https://img.shields.io/badge/Download-0.11.0%20Alpha-DC1734?style=for-the-badge&logo=github&logoColor=white)](#download)
+[![Download](https://img.shields.io/badge/Download-0.12.0%20Alpha-DC1734?style=for-the-badge&logo=github&logoColor=white)](#download)
 [![Windows x64](https://img.shields.io/badge/Platform-Windows%20x64-30303B?style=for-the-badge&logo=windows&logoColor=white)](#compatibility)
 [![LAN Voice](https://img.shields.io/badge/Feature-LAN%20Voice-DC1734?style=for-the-badge)](#lan-voice--rooms)
 [![MIT](https://img.shields.io/badge/License-MIT-506B84?style=for-the-badge)](LICENSE)
@@ -37,11 +37,11 @@ For two players on the same private network, PowerMix adds direct LAN voice with
 
 ## Download
 
-**[PowerMix 0.11.0 Alpha — Windows x64 Setup](https://github.com/The-Power-0/PowerMix/releases/download/v0.11.0-alpha/PowerMix-0.11.0-alpha-Setup-x64.exe)**
+**[PowerMix 0.12.0 Alpha — Windows x64 Setup](https://github.com/The-Power-0/PowerMix/releases/download/v0.12.0-alpha/PowerMix-0.12.0-alpha-Setup-x64.exe)**
 
-[GitHub Releases](https://github.com/The-Power-0/PowerMix/releases) · [Release notes & checksums](https://github.com/The-Power-0/PowerMix/releases/tag/v0.11.0-alpha)
+[GitHub Releases](https://github.com/The-Power-0/PowerMix/releases) · [Release notes & checksums](https://github.com/The-Power-0/PowerMix/releases/tag/v0.12.0-alpha)
 
-**Current release:** `0.11.0-alpha` adds Connection Intelligence: isolated LAN retry, live diagnostics, conservative adaptive jitter protection and bounded recovery of recognized endpoint failures. The existing low-latency routing and audio controls remain intact.
+**Current release:** `0.12.0-alpha` adds Competitive Mode with automatic CS2 detection, background meter suspension and engine health telemetry. Connection Intelligence and all low-latency routing remain intact.
 
 [![Windows build](https://github.com/The-Power-0/PowerMix/actions/workflows/windows.yml/badge.svg?branch=development%2Fmixamp-release)](https://github.com/The-Power-0/PowerMix/actions/workflows/windows.yml)
 
@@ -56,6 +56,12 @@ The release pipeline checks native Windows compilation, automated regression tes
 - Installers and development artifacts serve different purposes. Use the release installer for the complete desktop experience; a standalone experimental build does not provision the dependency.
 
 </details>
+
+## Competitive Mode
+
+Use the Competitive button in the header to choose Auto CS2 (default), Always or Off. While the selected competitive policy is active and PowerMix is not foregrounded, the display-only meters pause and the UI timer drops to 500 ms. Minimized windows also pause meters; foregrounding restores them. Device preparation and mic calibration keep their fast timer. Audio processing, hardware periods, virtual routing and LAN packet timing are unaffected.
+
+Save a custom CS2 mixer and opt into automatic mixer switching from the same menu. The Audio engine health item shows software frame progress, submission cadence, endpoint periods and recovery counters. These are not acoustic latency measurements or proof of improved in-game FPS.
 
 ## Advanced Mixing
 

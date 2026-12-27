@@ -59,7 +59,7 @@ public:
         if(remaining||code==current.code)return;
         next.configure(code);remaining=480; // 10 ms causal crossfade, not a delay.
     }
-    void reset() noexcept {current.configure(studio_flat);next.configure(studio_flat);remaining=0;}
+    void reset() noexcept {if(!remaining&&current.code==studio_flat)return;current.configure(studio_flat);next.configure(studio_flat);remaining=0;}
     std::array<float,Channels> process(std::array<float,Channels> x) noexcept {
         if(!remaining)return current.process(x);
         auto a=current.process(x),b=next.process(x);

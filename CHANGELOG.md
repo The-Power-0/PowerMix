@@ -1,3 +1,11 @@
+## v0.12.0 — Competitive Mode (alpha)
+
+- Auto CS2 (default), Always and Off resource policies; suspend display-only meter work while competitive mixing is backgrounded, and while minimized in any mode. Idle or quiet UI timer drops from 10 to 2 scheduled ticks/s; foreground restores full meters.
+- Preserve fast setup, calibration and startup; monotonic process/companion/settings schedules remain independent of UI cadence. Single-meter paint path avoids unrelated GDI work, and flat EQ reset/disabled ducking avoid redundant computation.
+- Shared CS2 executable detection and optional configurable CS2 mixer auto-profile. No game injection, hooks, affinity or priority changes.
+- Live engine health: capture/render frame progression, cadence, device periods, lock misses, discontinuities and recovery counts. Session reports capture UI and meter suspension counts. These are software indicators, not end-to-end latency or FPS measurements.
+- Preserve Connection Intelligence, audio buffers, virtual endpoints and DSP; physical load testing pending.
+
 ## v0.11.0 — Connection Intelligence (alpha)
 
 - Isolate LAN transport failures from the desktop mixer; recreate failed sockets with bounded 250 ms–4 s retry backoff. Preserve the locked room peer IP and fresh session nonces; no automatic peer substitution.
