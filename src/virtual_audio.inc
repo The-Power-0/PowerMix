@@ -298,7 +298,8 @@ bool route_render(Stream& s,RouteRun& run,RouteStats& stats,RoutePipe& pipe,Loca
             game_eq.configure(settings.game_eq.load());
             if(!live)chat_eq.reset();else chat_eq.configure(settings.chat_eq.load());
             protect=settings.peak_protection.load();
-            mix.set_levels(settings.game_gain.load()/100.f,settings.chat_gain.load()/100.f,settings.master_gain.load()/100.f);
+            mix.set_advanced_levels(settings.game_gain.load()/100.f,settings.chat_gain.load()/100.f,settings.master_gain.load()/100.f,settings.balance.load()/100.f,settings.peer_gain.load()/100.f);
+            mix.set_duck(settings.duck_depth.load()/100.f);
         }
         const bool muted=!headphone&&settings.muted.load();
         if(muted){pipe.clear();std::fill_n(scratch.begin(),n,StereoFrame{});}
@@ -461,8 +462,9 @@ std::string virtual_audio_test(const Endpoint& mic,const Endpoint& headphones,co
     for(auto& thread:threads)if(thread.joinable())thread.join();
     if(!run.error.empty())throw std::runtime_error(run.error);
     const auto& g=game_pipe.buffer;const auto& m=mic_pipe.buffer;
-    std::ostringstream o;o<<"{\"version\":\"0.9.0\",\"route_workers\":"<<threads.size()
+    std::ostringstream o;o<<"{\"version\":\"0.10.0\",\"route_workers\":"<<threads.size()
         <<",\"mic_processing\":{\"raw_peak\":"<<number(mic_stats.raw_mic_max)<<",\"clipped_samples\":"<<mic_stats.mic_clipped<<",\"gated_samples\":"<<mic_stats.mic_gated<<",\"threshold_db\":"<<settings.gate_db.load()<<",\"additional_buffer_frames\":0}"
+        <<",\"advanced_mix\":{\"balance\":"<<settings.balance.load()<<",\"peer_gain_percent\":"<<settings.peer_gain.load()<<",\"duck_percent\":"<<settings.duck_depth.load()<<",\"additional_buffer_frames\":0}"
         <<",\"audio_studio\":{\"game_eq\":"<<settings.game_eq.load()<<",\"chat_eq\":"<<settings.chat_eq.load()<<",\"mic_eq\":"<<settings.mic_eq.load()<<",\"peak_protection\":"<<(settings.peak_protection.load()?"true":"false")<<",\"additional_buffer_frames\":0}"
         <<",\"playback_recoveries\":"<<settings.playback_recoveries.load()<<",\"playback_attempts\":[";
     for(size_t i=0;i<hp_run.attempts.size();++i){if(i)o<<",";o<<hp_run.attempts[i].json();}

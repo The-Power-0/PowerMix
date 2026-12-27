@@ -1,3 +1,12 @@
+## v0.10.0 — Advanced Mixing (alpha)
+
+- Dedicated smoothed game/chat balance that preserves independent per-channel and master levels. Center restores normal mixing.
+- Optional 25/40/60% voice ducking, using only audible received peer voice, with causal attack, hold and release. No lookahead or extra audio frames.
+- Persistent listening trim per room or manual private IP, applied to the existing single remote peer. No change to wire protocol or two-PC architecture.
+- Save mixer profiles for CS2 or other executable basenames; opt-in automatic switching restores the non-game mix when games close. Profiles store gain, balance and ducking, not microphone or EQ settings.
+- Opt-in Windows global shortcuts (Ctrl+Alt+F6 through F11), with all-or-none registration. Saved settings are local; no game memory, injection or hooks.
+- Existing Audio Studio, playback recovery, virtual routing and microphone settings preserved. Automated tests cover neutral equivalence, ducking, peer gain and profile persistence/selection. Physical Windows validation pending.
+
 ## v0.9.0 — Audio Studio (alpha)
 
 - Independent three-band causal peaking EQ (120 Hz, 1 kHz, 4 kHz; ±6 dB in 3 dB steps) for game, remote voice and microphone, with flat default and smooth live curve transitions.

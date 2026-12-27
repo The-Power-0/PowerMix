@@ -8,7 +8,7 @@
 
 Native Windows game-audio mixing and ultra-low-latency peer-to-peer LAN voice — built for the way you play together.
 
-[![Download](https://img.shields.io/badge/Download-0.9.0%20Alpha-DC1734?style=for-the-badge&logo=github&logoColor=white)](#download)
+[![Download](https://img.shields.io/badge/Download-0.10.0%20Alpha-DC1734?style=for-the-badge&logo=github&logoColor=white)](#download)
 [![Windows x64](https://img.shields.io/badge/Platform-Windows%20x64-30303B?style=for-the-badge&logo=windows&logoColor=white)](#compatibility)
 [![LAN Voice](https://img.shields.io/badge/Feature-LAN%20Voice-DC1734?style=for-the-badge)](#lan-voice--rooms)
 [![MIT](https://img.shields.io/badge/License-MIT-506B84?style=for-the-badge)](LICENSE)
@@ -37,11 +37,11 @@ For two players on the same private network, PowerMix adds direct LAN voice with
 
 ## Download
 
-**[PowerMix 0.9.0 Alpha — Windows x64 Setup](https://github.com/The-Power-0/PowerMix/releases/download/v0.9.0-alpha/PowerMix-0.9.0-alpha-Setup-x64.exe)**
+**[PowerMix 0.10.0 Alpha — Windows x64 Setup](https://github.com/The-Power-0/PowerMix/releases/download/v0.10.0-alpha/PowerMix-0.10.0-alpha-Setup-x64.exe)**
 
-[GitHub Releases](https://github.com/The-Power-0/PowerMix/releases) · [Release notes & checksums](https://github.com/The-Power-0/PowerMix/releases/tag/v0.9.0-alpha)
+[GitHub Releases](https://github.com/The-Power-0/PowerMix/releases) · [Release notes & checksums](https://github.com/The-Power-0/PowerMix/releases/tag/v0.10.0-alpha)
 
-**Current release:** `0.9.0-alpha` adds Audio Studio: three independent EQ curves, four starting profiles, optional game/chat peak protection and persistent settings. Click Studio beside the microphone controls. Choose Original to bypass all new DSP; the microphone's Raw mic setting also bypasses its EQ. Existing 0.8.1 playback clock recovery, microphone calibration, sidetone, live meters, device routing and LAN voice remain unchanged.
+**Current release:** `0.10.0-alpha` adds Advanced Mixing: a dedicated game/chat balance control, optional voice ducking, saved room/peer volume, game-specific mixer profiles and opt-in global shortcuts. All new DSP defaults to neutral/off. Audio Studio and the existing low-latency routing remain intact.
 
 [![Windows build](https://github.com/The-Power-0/PowerMix/actions/workflows/windows.yml/badge.svg?branch=development%2Fmixamp-release)](https://github.com/The-Power-0/PowerMix/actions/workflows/windows.yml)
 
@@ -57,11 +57,20 @@ The release pipeline checks native Windows compilation, automated regression tes
 
 </details>
 
+## Advanced Mixing
+
+- **Balance:** Move left for game or right for voice. Center preserves your independent game and chat gains.
+- **Advanced → Voice ducking:** Optional light, medium or strong game attenuation while audible remote voice is playing. Off by default.
+- **Room / peer listening volume:** Choose a trim for the selected room or manual peer IP; it is recalled for that connection. The app still supports one remote peer.
+- **Game mixers:** Set your desired game/chat/master levels, balance and ducking, then select Advanced → Save current mixer for CS2 or another EXE. Enable automatic switching to activate saved mixers while those programs run and restore the normal mixer on exit. Up to 16 ASCII executable basenames; if multiples run, the active game retains priority. This does not change mic, EQ, devices or game settings.
+- **Global shortcuts:** Enable from Advanced. Ctrl+Alt+F6/F7 adjust master volume, F8/F10 shift balance toward game/voice, F9 centers, F11 toggles microphone mute. If any key is unavailable, registration is rolled back.
+
 ## Features
 
 | Feature | Experience |
 | --- | --- |
 | **Game & voice mixer** | Independent game, LAN chat, master output and microphone gain, with live level meters and microphone mute. |
+| **Advanced Mixing** | Separate game/chat balance, per-room peer volume, voice ducking, executable-based mixer profiles and optional global shortcuts. |
 | **Exclusive headset audio** | Dedicated WASAPI streams for the selected physical headphone and microphone devices, where supported. |
 | **Direct LAN voice** | Peer-to-peer two-PC communication designed to minimize buffering and network overhead. No central voice server. |
 | **Automatic rooms** | Join the same room code on two LAN-connected PCs, or select manual IPv4 pairing. |
