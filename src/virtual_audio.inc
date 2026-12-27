@@ -4,6 +4,7 @@
 #include "mic_processor.hpp"
 #include "playback_health.hpp"
 #include "route_buffer.hpp"
+#include "connection_health.hpp"
 #include <conio.h>
 #include <mutex>
 namespace pm {
@@ -231,7 +232,7 @@ bool route_render(Stream& s,RouteRun& run,RouteStats& stats,RoutePipe& pipe,Loca
     MixProcessor mix;StudioEq<2> game_eq;StudioEq<1> chat_eq;
     const unsigned quantum=s.timer_driven?s.timer_target:s.frames;
     VoicePlayout playout(std::clamp((quantum+voice_frames-1)/voice_frames+1,2u,4u));
-    VoiceRateAdapter rate;uint64_t epoch=0;
+    VoiceRateAdapter rate;uint64_t epoch=0;JitterGuard jitter_guard;auto next_jitter=Clock::now();
     const bool fast_pcm16=pcm_format(w)&&w->wBitsPerSample==16;
     const uint64_t base_concealed=voice?voice->concealed.load():0,base_late=voice?voice->late.load():0,
         base_duplicates=voice?voice->duplicates.load():0,base_trimmed=voice?voice->trimmed.load():0,
@@ -292,9 +293,9 @@ bool route_render(Stream& s,RouteRun& run,RouteStats& stats,RoutePipe& pipe,Loca
         bool live=false;bool protect=false;
         if(headphone){
             live=voice&&voice->connected.load();auto current=voice?voice->epoch.load():0;
-            if(!live||current!=epoch){playout.clear();playout.target=playout.initial_target;rate.reset();epoch=current;}
+            if(!live||current!=epoch){playout.clear();playout.target=playout.initial_target;playout.set_jitter_extra(0);jitter_guard.reset();next_jitter=Clock::now()+std::chrono::seconds(1);rate.reset();epoch=current;}
             if(voice){VoiceBlock in;const auto now=voice_now_us();while(voice->incoming.pop(in)){if(live&&in.epoch==epoch){if(voice_stale(in,now,30000))++voice->stale_receive;else playout.insert(in);}}}
-            if(live){playout.begin_render();rate.update(playout.queued_frames(),playout.target);}
+            if(live){const auto now=Clock::now();if(now>=next_jitter){playout.set_jitter_extra(jitter_guard.observe(voice->jitter_ms.load()));next_jitter=now+std::chrono::seconds(1);}playout.begin_render();rate.update(playout.queued_frames(),playout.target);}
             game_eq.configure(settings.game_eq.load());
             if(!live)chat_eq.reset();else chat_eq.configure(settings.chat_eq.load());
             protect=settings.peak_protection.load();
@@ -440,9 +441,9 @@ std::string virtual_audio_test(const Endpoint& mic,const Endpoint& headphones,co
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         if(!run.stop.load()&&!cancelled()){
             if(run.started.load()!=threads.size())run.fail("Audio endpoint startup timed out");
-            else settings.ready=true;
+            else {settings.ready=true;settings.audio_recovering=false;}
         }
-        auto end=Clock::now()+std::chrono::seconds(seconds);bool was_muted=settings.muted.load();
+        auto end=Clock::now()+std::chrono::seconds(seconds);auto next_telemetry=Clock::now();bool was_muted=settings.muted.load();
         std::cout<<"Independent audio routes. Q stops; M mutes; -/+ adjusts mic gain (console only).\n"<<std::flush;
         while(!run.stop.load()&&!cancelled()&&(controls||Clock::now()<end)){
             if(!controls&&_kbhit()){
@@ -454,7 +455,18 @@ std::string virtual_audio_test(const Endpoint& mic,const Endpoint& headphones,co
             }
             const bool muted=settings.muted.load();
             if(muted!=was_muted){mic_pipe.clear();was_muted=muted;}
-            if(voice){settings.connected=voice->connected.load();voice->muted=muted;}
+            if(voice){settings.connected=voice->connected.load();voice->muted=muted;
+                const auto now=Clock::now();if(now>=next_telemetry){
+                    settings.lan_retry_ms=voice->retry_delay_ms.load();settings.lan_failures=voice->network_failures.load();
+                    settings.lan_connections=voice->connections.load();settings.lan_disconnects=voice->disconnects.load();
+                    settings.lan_received=voice->unique_packets.load();settings.lan_missing=voice->confirmed_missing.load();
+                    settings.lan_concealed=voice->concealed.load();settings.lan_send_drops=voice->send_drop.load();settings.lan_receive_drops=voice->receive_drop.load();
+                    settings.lan_queue_frames=static_cast<unsigned>(voice->queue_frames.load());settings.lan_target_packets=static_cast<unsigned>(voice->target_packets.load());
+                    settings.lan_rtt_us=voice->hello_rtt_us.load();
+                    settings.lan_jitter_us=static_cast<unsigned>(std::clamp(voice->jitter_ms.load(),0.,10000.)*1000.);
+                    next_telemetry=now+std::chrono::milliseconds(250);
+                }
+            }
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
     }catch(...){run.stop=true;throw;}
@@ -462,11 +474,11 @@ std::string virtual_audio_test(const Endpoint& mic,const Endpoint& headphones,co
     for(auto& thread:threads)if(thread.joinable())thread.join();
     if(!run.error.empty())throw std::runtime_error(run.error);
     const auto& g=game_pipe.buffer;const auto& m=mic_pipe.buffer;
-    std::ostringstream o;o<<"{\"version\":\"0.10.0\",\"route_workers\":"<<threads.size()
+    std::ostringstream o;o<<"{\"version\":\"0.11.0\",\"route_workers\":"<<threads.size()
         <<",\"mic_processing\":{\"raw_peak\":"<<number(mic_stats.raw_mic_max)<<",\"clipped_samples\":"<<mic_stats.mic_clipped<<",\"gated_samples\":"<<mic_stats.mic_gated<<",\"threshold_db\":"<<settings.gate_db.load()<<",\"additional_buffer_frames\":0}"
         <<",\"advanced_mix\":{\"balance\":"<<settings.balance.load()<<",\"peer_gain_percent\":"<<settings.peer_gain.load()<<",\"duck_percent\":"<<settings.duck_depth.load()<<",\"additional_buffer_frames\":0}"
         <<",\"audio_studio\":{\"game_eq\":"<<settings.game_eq.load()<<",\"chat_eq\":"<<settings.chat_eq.load()<<",\"mic_eq\":"<<settings.mic_eq.load()<<",\"peak_protection\":"<<(settings.peak_protection.load()?"true":"false")<<",\"additional_buffer_frames\":0}"
-        <<",\"playback_recoveries\":"<<settings.playback_recoveries.load()<<",\"playback_attempts\":[";
+        <<",\"audio_retries\":"<<settings.audio_retries.load()<<",\"playback_recoveries\":"<<settings.playback_recoveries.load()<<",\"playback_attempts\":[";
     for(size_t i=0;i<hp_run.attempts.size();++i){if(i)o<<",";o<<hp_run.attempts[i].json();}
     o<<"]"<<",\"game_source\":\"wasapi_loopback_with_silent_keepalive\",\"game_keepalive_frames\":"<<keepalive_stats.frames
         <<",\"game_frames\":"<<game_stats.frames<<",\"physical_mic_frames\":"<<mic_stats.frames

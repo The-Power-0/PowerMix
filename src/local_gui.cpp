@@ -6,6 +6,7 @@
 #include <tlhelp32.h>
 #include <commdlg.h>
 #include "advanced_mix.hpp"
+#include "connection_health.hpp"
 #include "virtual_audio.hpp"
 #include "virtual_identity.hpp"
 #include "room.hpp"
@@ -21,6 +22,8 @@
 #include <utility>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
+#include <iomanip>
 
 namespace {
 enum { ID_START=100, ID_STOP, ID_REFRESH, ID_MUTE, ID_LAN, ID_GAME, ID_CHAT, ID_MASTER, ID_MIC, ID_PREPARE, ID_REPORT, ID_ROOM_MODE, ID_NEW_ROOM, ID_GATE, ID_TONE, ID_BYPASS, ID_MONITOR, ID_CALIBRATE, ID_GATE_DB, ID_STUDIO, ID_ADVANCED, ID_BALANCE };
@@ -42,7 +45,7 @@ struct App {
     HBRUSH panel{}, background{}, field{};
     struct Placement { HWND h; int x,y,w,height; };
     std::vector<Placement> placements;
-    std::wstring status_text; unsigned peaks[4]{};
+    std::wstring status_text,lan_text; unsigned peaks[4]{};
     unsigned prepare_ticks=0;
     HFONT heading{};
     HICON brand{}; // Shared resource, loaded once at startup.
@@ -178,6 +181,20 @@ std::string choose_game(HWND h){
     if(name.empty())MessageBoxW(h,L"Use an executable with an ASCII filename containing letters, numbers, spaces, dots, hyphens or underscores.",L"Game profile",MB_OK|MB_ICONINFORMATION);
     return name;
 }
+std::wstring connection_details(){
+    const auto& c=app.controls;
+    std::wostringstream out;out<<std::fixed<<std::setprecision(2);
+    out<<L"LAN: "<<(!app.running?L"Stopped":!app.lan_enabled?L"Disabled":c.connected?L"Connected":c.lan_retry_ms?L"Retrying transport":L"Waiting for peer")
+       <<L"\nHello/ACK round trip: "<<(c.lan_rtt_us.load()?std::to_wstring(c.lan_rtt_us.load()/1000.0)+L" ms":L"Unavailable")
+       <<L"\nArrival jitter: "<<c.lan_jitter_us.load()/1000.0<<L" ms"
+       <<L"\nPlayout queue: "<<c.lan_queue_frames.load()/48.0<<L" ms (target "<<c.lan_target_packets.load()<<L" packets)"
+       <<L"\nUnique received packets: "<<c.lan_received.load()<<L"\nConfirmed sequence gaps: "<<c.lan_missing.load()
+       <<L"\nConcealed blocks: "<<c.lan_concealed.load()<<L"\nSend / receive queue drops: "<<c.lan_send_drops.load()<<L" / "<<c.lan_receive_drops.load()
+       <<L"\nConnections / disconnects: "<<c.lan_connections.load()<<L" / "<<c.lan_disconnects.load()
+       <<L"\nTransport failures: "<<c.lan_failures.load()<<L"\nAudio route reopen attempts: "<<c.audio_retries.load()
+       <<L"\n\nQueue and jitter are not measured end-to-end latency.";
+    return out.str();
+}
 void advanced_menu(HWND h){
     HMENU menu=CreatePopupMenu();if(!menu)return;
     HMENU duck=CreatePopupMenu(),peers=CreatePopupMenu(),games=CreatePopupMenu(),remove=CreatePopupMenu();
@@ -201,6 +218,7 @@ void advanced_menu(HWND h){
     AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
     AppendMenuW(menu,MF_STRING|(app.hotkeys_registered?MF_CHECKED:0),1040,L"Global keyboard shortcuts");
     AppendMenuW(menu,MF_STRING,1041,L"View shortcut keys");
+    AppendMenuW(menu,MF_STRING,1042,L"Connection diagnostics...");
     RECT r{};GetWindowRect(app.advanced,&r);UINT cmd=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_NONOTIFY|TPM_RIGHTALIGN,r.right,r.bottom,0,h,nullptr);DestroyMenu(menu);
     if(!cmd)return;
     if(cmd>=1000&&cmd<1004){app.controls.duck_depth=duck_levels[cmd-1000];remember_mix();}
@@ -223,6 +241,7 @@ void advanced_menu(HWND h){
         if(app.hotkeys_registered)unregister_shortcuts(h);
         else if(!register_shortcuts(h))MessageBoxW(h,L"One or more shortcuts are already in use. No PowerMix shortcuts were registered.",L"Keyboard shortcuts",MB_OK|MB_ICONINFORMATION);
         app.mix_prefs.hotkeys=app.hotkeys_registered;
+    }else if(cmd==1042){MessageBoxW(h,connection_details().c_str(),L"Connection diagnostics",MB_OK|MB_ICONINFORMATION);return;
     }else if(cmd==1041){
         MessageBoxW(h,L"Ctrl + Alt + F6 / F7: master volume down / up\nCtrl + Alt + F8 / F10: prioritize game / voice\nCtrl + Alt + F9: center balance\nCtrl + Alt + F11: toggle microphone mute\n\nEnable Global keyboard shortcuts to use these while gaming.",L"PowerMix shortcuts",MB_OK|MB_ICONINFORMATION);return;
     }
@@ -431,6 +450,9 @@ void start_route(HWND h){
     }
     app.active_peer=use_lan?pm::mix_peer_key(app.auto_room,app.auto_room?cfg.room:cfg.peer):std::string{};
     app.controls.peer_gain=saved_peer_gain(app.active_peer);
+    app.controls.locked_room_ip=0;app.controls.audio_retries=0;app.controls.audio_recovering=false;
+    app.controls.lan_retry_ms=app.controls.lan_failures=app.controls.lan_jitter_us=app.controls.lan_rtt_us=app.controls.lan_queue_frames=app.controls.lan_target_packets=0;
+    app.controls.lan_connections=app.controls.lan_disconnects=app.controls.lan_received=app.controls.lan_missing=app.controls.lan_concealed=app.controls.lan_send_drops=app.controls.lan_receive_drops=0;
     app.prepare_ticks=0;
     for(auto p:{&app.controls.game_peak,&app.controls.chat_peak,&app.controls.output_peak,&app.controls.mic_peak})p->store(0);app.controls.raw_mic_peak=0;app.controls.gate_open=false;app.controls.mic_monitor=false;app.controls.stop=false;app.controls.room_status=0;app.controls.ready=false;app.controls.connected=false;app.running=true;ui_state();
     status(L"Opening exclusive audio devices...");
@@ -438,7 +460,20 @@ void start_route(HWND h){
         app.worker=std::thread([h,a=ep[0],b=ep[1],c=ep[2],d=ep[3],e=ep[4],cfg,use_lan]{
             std::string result;bool success=false;HRESULT hr=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
             if(FAILED(hr))result="COM initialization failed.";
-            else {try{result=pm::mix_session(a,b,c,d,e,use_lan?&cfg:nullptr,app.controls);success=true;}catch(const std::exception& ex){result=ex.what();}catch(...){result="Unknown audio failure.";}CoUninitialize();}
+            else {
+                // Reopen the exact same endpoints with the previously approved peer.
+                for(unsigned attempt=0;attempt<=3;++attempt){
+                    if(app.controls.stop){result="{\"stopped_during_recovery\":true}";success=true;break;}
+                    try{result=pm::mix_session(a,b,c,d,e,use_lan?&cfg:nullptr,app.controls);success=true;break;}
+                    catch(const std::exception& ex){
+                        result=ex.what();
+                        if(!pm::retryable_audio_error(result)||app.controls.stop||attempt==3)break;
+                        app.controls.audio_recovering=true;app.controls.audio_retries=attempt+1;
+                        for(unsigned i=0;i<(20u<<attempt)&&!app.controls.stop;++i)std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                    }catch(...){result="Unknown audio failure.";break;}
+                }
+                app.controls.audio_recovering=false;CoUninitialize();
+            }
             auto p=new std::string(std::move(result));if(!PostMessageW(h,WM_ROUTE_DONE,success?1:0,reinterpret_cast<LPARAM>(p)))delete p;
         });
     }catch(const std::exception& ex){app.running=false;ui_state();MessageBoxW(h,widen(ex.what()).c_str(),L"Could not start",MB_OK|MB_ICONERROR);}
@@ -504,9 +539,9 @@ void paint(HWND h){
     PAINTSTRUCT ps{};HDC dc=BeginPaint(h,&ps);RECT client{};GetClientRect(h,&client);fill(dc,client,bg);
     if(app.brand)DrawIconEx(dc,px(24),px(8),app.brand,px(76),px(76),0,nullptr,DI_NORMAL);
     label(dc,L"PowerMix",box(108,12,500,45),app.heading,ink);
-    label(dc,L"Game audio  /  LAN voice  /  Audio Studio",box(109,58,570,23),app.normal,muted);
+    label(dc,app.lan_text.empty()?L"Game audio  /  LAN voice  /  Audio Studio":app.lan_text.c_str(),box(109,58,570,23),app.normal,muted);
     pm::Endpoint ep[5];bool ready=selected(ep);
-    const wchar_t* state=app.running?(app.controls.stop.load()?L"Stopping":!app.controls.ready.load()?L"Starting":app.controls.playback_recovering.load()?L"Recovering audio":app.lan_enabled?(app.controls.connected.load()?L"LAN connected":L"Waiting for peer"):L"Mixing"):ready?L"Ready":L"Setup required";
+    const wchar_t* state=app.running?(app.controls.stop.load()?L"Stopping":app.controls.audio_recovering.load()&&!app.controls.ready.load()?L"Reopening audio":!app.controls.ready.load()?L"Starting":app.controls.playback_recovering.load()?L"Recovering audio":app.lan_enabled?(app.controls.connected.load()?L"LAN connected":L"Waiting for peer"):L"Mixing"):ready?L"Ready":L"Setup required";
     COLORREF state_color=app.running&&app.controls.ready.load()?green:ready?green:RGB(241,177,83);
     auto pill=box(690,27,186,34);rounded(dc,pill,card,border,16);fill(dc,box(703,40,8,8),state_color);
     label(dc,state,box(718,28,151,32),app.normal,state_color);
@@ -616,6 +651,12 @@ void timer(HWND h){
         --app.prepare_ticks;if(app.prepare_ticks%10==0){refresh(h);bool branded=true;for(auto role:pm::cable_roles){auto p=pm::unique_cable(app.endpoints,role);if(!p||!pm::branded_endpoint(*p))branded=false;}
             if(branded)app.prepare_ticks=0;else if(virtual_count()==3){if(app.prepare_ticks>150)app.prepare_ticks=150;status(app.prepare_ticks?L"Virtual audio available; checking endpoint names...":L"Virtual audio ready with original names.");}else if(app.prepare_ticks)status(L"Waiting for virtual audio. Approve the administrator prompt.");else status(L"Virtual audio not detected. Stop and retry.");ui_state();}
     }
+    std::wstring lan_line;
+    if(app.running&&app.lan_enabled&&app.controls.connected){
+        std::wostringstream line;line<<std::fixed<<std::setprecision(1)<<L"LAN jitter "<<app.controls.lan_jitter_us.load()/1000.0<<L" ms  |  Queue "<<app.controls.lan_queue_frames.load()/48.0<<L" ms  |  Sequence gaps "<<app.controls.lan_missing.load();
+        lan_line=line.str();
+    }
+    if(lan_line!=app.lan_text){app.lan_text=std::move(lan_line);auto r=box(109,58,570,23);InvalidateRect(h,&r,FALSE);}
     if(app.running&&!app.closing&&!app.controls.stop.load()){
         const wchar_t* msg=app.controls.ready.load()?(app.lan_enabled?(app.controls.connected.load()?L"Mixing game and LAN voice.":L"Mixing locally. Waiting for LAN peer."):L"Mixing local game audio and microphone."):L"Opening exclusive audio devices...";
         if(app.controls.ready&&app.lan_enabled&&app.auto_room&&!app.controls.connected){
@@ -623,9 +664,11 @@ void timer(HWND h){
                 case 1:msg=L"Mixing locally. Discovering room peer...";break;
                 case 2:msg=L"Multiple peers in room. Use a unique room code.";break;
                 case 3:msg=L"Mixing locally. Connecting to room peer...";break;
-                case 4:msg=L"Discovery unavailable. Stop and use manual IP.";break;
+                case 4:msg=L"Room discovery unavailable; retrying automatically.";break;
             }
         }
+        if(app.controls.lan_retry_ms.load()&&!app.controls.connected)msg=L"LAN transport retrying. Local audio remains active.";
+        if(app.controls.audio_recovering.load()&&!app.controls.ready.load())msg=L"Reopening the selected audio devices...";
         if(app.controls.playback_recovering.load())msg=L"Recovering headphone clock stability...";
         if(app.status_text!=msg){status(msg);auto r=box(690,27,186,34);InvalidateRect(h,&r,FALSE);}
     }
@@ -698,7 +741,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int show){
     app.brand=reinterpret_cast<HICON>(LoadImageW(instance,MAKEINTRESOURCEW(101),IMAGE_ICON,128,128,LR_SHARED));
     if(!RegisterClassW(&wc)){CoUninitialize();return 1;}
     app.dpi=GetDpiForSystem();RECT r=box(0,0,900,790);DWORD style=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX|WS_CLIPCHILDREN;AdjustWindowRectExForDpi(&r,style,FALSE,0,app.dpi);
-    HWND h=CreateWindowW(wc.lpszClassName,L"PowerMix 0.10.0",style,CW_USEDEFAULT,CW_USEDEFAULT,r.right-r.left,r.bottom-r.top,nullptr,nullptr,instance,nullptr);
+    HWND h=CreateWindowW(wc.lpszClassName,L"PowerMix 0.11.0",style,CW_USEDEFAULT,CW_USEDEFAULT,r.right-r.left,r.bottom-r.top,nullptr,nullptr,instance,nullptr);
     if(!h){CoUninitialize();return 1;}
     if(auto dll=LoadLibraryExW(L"dwmapi.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32)){using DwmSet=HRESULT(WINAPI*)(HWND,DWORD,LPCVOID,DWORD);auto set=reinterpret_cast<DwmSet>(GetProcAddress(dll,"DwmSetWindowAttribute"));if(set){BOOL dark=TRUE;set(h,20,&dark,sizeof(dark));}FreeLibrary(dll);}
     ShowWindow(h,show);UpdateWindow(h);prepare_virtual(h,true);

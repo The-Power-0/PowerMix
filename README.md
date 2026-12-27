@@ -8,7 +8,7 @@
 
 Native Windows game-audio mixing and ultra-low-latency peer-to-peer LAN voice — built for the way you play together.
 
-[![Download](https://img.shields.io/badge/Download-0.10.0%20Alpha-DC1734?style=for-the-badge&logo=github&logoColor=white)](#download)
+[![Download](https://img.shields.io/badge/Download-0.11.0%20Alpha-DC1734?style=for-the-badge&logo=github&logoColor=white)](#download)
 [![Windows x64](https://img.shields.io/badge/Platform-Windows%20x64-30303B?style=for-the-badge&logo=windows&logoColor=white)](#compatibility)
 [![LAN Voice](https://img.shields.io/badge/Feature-LAN%20Voice-DC1734?style=for-the-badge)](#lan-voice--rooms)
 [![MIT](https://img.shields.io/badge/License-MIT-506B84?style=for-the-badge)](LICENSE)
@@ -37,11 +37,11 @@ For two players on the same private network, PowerMix adds direct LAN voice with
 
 ## Download
 
-**[PowerMix 0.10.0 Alpha — Windows x64 Setup](https://github.com/The-Power-0/PowerMix/releases/download/v0.10.0-alpha/PowerMix-0.10.0-alpha-Setup-x64.exe)**
+**[PowerMix 0.11.0 Alpha — Windows x64 Setup](https://github.com/The-Power-0/PowerMix/releases/download/v0.11.0-alpha/PowerMix-0.11.0-alpha-Setup-x64.exe)**
 
-[GitHub Releases](https://github.com/The-Power-0/PowerMix/releases) · [Release notes & checksums](https://github.com/The-Power-0/PowerMix/releases/tag/v0.10.0-alpha)
+[GitHub Releases](https://github.com/The-Power-0/PowerMix/releases) · [Release notes & checksums](https://github.com/The-Power-0/PowerMix/releases/tag/v0.11.0-alpha)
 
-**Current release:** `0.10.0-alpha` adds Advanced Mixing: a dedicated game/chat balance control, optional voice ducking, saved room/peer volume, game-specific mixer profiles and opt-in global shortcuts. All new DSP defaults to neutral/off. Audio Studio and the existing low-latency routing remain intact.
+**Current release:** `0.11.0-alpha` adds Connection Intelligence: isolated LAN retry, live diagnostics, conservative adaptive jitter protection and bounded recovery of recognized endpoint failures. The existing low-latency routing and audio controls remain intact.
 
 [![Windows build](https://github.com/The-Power-0/PowerMix/actions/workflows/windows.yml/badge.svg?branch=development%2Fmixamp-release)](https://github.com/The-Power-0/PowerMix/actions/workflows/windows.yml)
 

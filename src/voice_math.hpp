@@ -84,12 +84,13 @@ struct VoiceReceiveTracker {
 struct VoicePlayout {
     struct Slot {bool valid=false;VoiceBlock block;};
     std::array<Slot,16> slots{};VoiceBlock current{};
-    unsigned target=2,initial_target=2,index=voice_frames,count=0,missing_run=0;
+    unsigned target=2,initial_target=2,jitter_floor=2,index=voice_frames,count=0,missing_run=0;
     uint32_t expected=0;bool anchored=false,playing=false,hold_callback=false,fade_next=false;
     unsigned starvation_callbacks=0,clean_callbacks=0;
     uint64_t late=0,duplicate=0,concealed=0,trimmed=0,resync=0,startups=0,held_frames=0,hold_events=0;
     int16_t last=0;
-    explicit VoicePlayout(unsigned t=2):target(std::clamp(t,2u,4u)),initial_target(target){}
+    explicit VoicePlayout(unsigned t=2):target(std::clamp(t,2u,4u)),initial_target(target),jitter_floor(target){}
+    void set_jitter_extra(unsigned extra){jitter_floor=std::min(4u,initial_target+std::min(extra,1u));target=std::max(target,jitter_floor);}
     void clear(){for(auto& s:slots)s.valid=false;count=0;anchored=playing=false;index=voice_frames;missing_run=0;last=0;hold_callback=false;fade_next=false;starvation_callbacks=0;clean_callbacks=0;}
     void insert(const VoiceBlock& b){
         if(!anchored){expected=b.seq;anchored=true;}
@@ -111,7 +112,7 @@ struct VoicePlayout {
         if(hold_callback){++starvation_callbacks;clean_callbacks=0;}
         else{if(starvation_callbacks) --starvation_callbacks;++clean_callbacks;}
         if(starvation_callbacks>=2){target=std::min(4u,target+1);starvation_callbacks=0;clean_callbacks=0;}
-        if(clean_callbacks>=2000&&target>initial_target){--target;clean_callbacks=0;}
+        if(clean_callbacks>=2000&&target>jitter_floor){--target;clean_callbacks=0;}
         hold_callback=false;
     }
     void prepare(){

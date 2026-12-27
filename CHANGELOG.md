@@ -1,3 +1,11 @@
+## v0.11.0 — Connection Intelligence (alpha)
+
+- Isolate LAN transport failures from the desktop mixer; recreate failed sockets with bounded 250 ms–4 s retry backoff. Preserve the locked room peer IP and fresh session nonces; no automatic peer substitution.
+- Live arrival jitter, playout queue, confirmed sequence gaps, connection counters, and Advanced → Connection diagnostics. Echo existing hello header sequences for application round-trip estimates; older peer builds remain compatible but do not report RTT.
+- Conservative sustained-jitter floor within the existing 2–4 packet target, with slow relaxation after quiet conditions; stable path unchanged. No change to PCM packets, buffers, or physical periods.
+- Bounded desktop audio device reopen on recognized device invalidation/service/stall errors, at 1/2/4 s delays. Same endpoints and previously selected peer; stop cancels retries. Whole-route reopen can interrupt audio.
+- Tests cover backoff, peer lock, sequence echo and nonce isolation, jitter protection and failure classification. Actual dual-PC fault/reconnect tests remain pending.
+
 ## v0.10.0 — Advanced Mixing (alpha)
 
 - Dedicated smoothed game/chat balance that preserves independent per-channel and master levels. Center restores normal mixing.
