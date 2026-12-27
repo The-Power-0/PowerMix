@@ -497,7 +497,7 @@ std::string virtual_audio_test(const Endpoint& mic,const Endpoint& headphones,co
         <<",\"advanced_mix\":{\"balance\":"<<settings.balance.load()<<",\"peer_gain_percent\":"<<settings.peer_gain.load()<<",\"duck_percent\":"<<settings.duck_depth.load()<<",\"additional_buffer_frames\":0}"
         <<",\"audio_studio\":{\"game_eq\":"<<settings.game_eq.load()<<",\"chat_eq\":"<<settings.chat_eq.load()<<",\"mic_eq\":"<<settings.mic_eq.load()<<",\"peak_protection\":"<<(settings.peak_protection.load()?"true":"false")<<",\"additional_buffer_frames\":0}"
         <<",\"competitive\":{\"active_at_stop\":"<<(settings.competitive_active.load()?"true":"false")<<",\"ui_timer_ms\":"<<settings.ui_timer_ms.load()<<",\"ui_ticks\":"<<settings.ui_ticks.load()<<",\"quiet_ticks\":"<<settings.ui_quiet_ticks.load()<<",\"meter_suspends\":"<<settings.meter_suspends.load()<<"}"
-        <<",\"audio_retries\":<<settings.audio_retries.load()<<",\"playback_recoveries\":"<<settings.playback_recoveries.load()<<",\"playback_attempts\":[";
+        <<",\"audio_retries\":"<<settings.audio_retries.load()<<",\"playback_recoveries\":"<<settings.playback_recoveries.load()<<",\"playback_attempts\":[";
     for(size_t i=0;i<hp_run.attempts.size();++i){if(i)o<<",";o<<hp_run.attempts[i].json();}
     o<<"]"<<",\"game_source\":\"wasapi_loopback_with_silent_keepalive\",\"game_keepalive_frames\":"<<keepalive_stats.frames
         <<",\"game_frames\":"<<game_stats.frames<<",\"physical_mic_frames\":"<<mic_stats.frames

@@ -599,7 +599,7 @@ void create_controls(HWND h){
         SendMessageW(app.level[i],TBM_SETRANGE,TRUE,MAKELPARAM(0,i==2?100:200));SendMessageW(app.level[i],TBM_SETPOS,TRUE,init[i]);
         app.value[i]=make(h,L"STATIC",L"",SS_RIGHT,780,y,74,24);
     }
-    app.performance=make(h,L"Competitive: Auto",BS_OWNERDRAW|WS_TABSTOP,690,63,186,25,ID_PERFORMANCE);
+    app.performance=make(h,L"BUTTON",L"Competitive: Auto",BS_OWNERDRAW|WS_TABSTOP,690,63,186,25,ID_PERFORMANCE);
     app.advanced=make(h,L"BUTTON",L"Advanced",BS_OWNERDRAW|WS_TABSTOP,678,108,176,32,ID_ADVANCED);
     app.balance=make(h,TRACKBAR_CLASSW,L"",TBS_NOTICKS|WS_TABSTOP,548,511,200,30,ID_BALANCE);
     SendMessageW(app.balance,TBM_SETRANGE,TRUE,MAKELPARAM(0,200));
