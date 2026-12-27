@@ -8,7 +8,7 @@
 
 Native Windows game-audio mixing and ultra-low-latency peer-to-peer LAN voice — built for the way you play together.
 
-[![Download](https://img.shields.io/badge/Download-0.8.1%20Alpha-DC1734?style=for-the-badge&logo=github&logoColor=white)](#download)
+[![Download](https://img.shields.io/badge/Download-0.9.0%20Alpha-DC1734?style=for-the-badge&logo=github&logoColor=white)](#download)
 [![Windows x64](https://img.shields.io/badge/Platform-Windows%20x64-30303B?style=for-the-badge&logo=windows&logoColor=white)](#compatibility)
 [![LAN Voice](https://img.shields.io/badge/Feature-LAN%20Voice-DC1734?style=for-the-badge)](#lan-voice--rooms)
 [![MIT](https://img.shields.io/badge/License-MIT-506B84?style=for-the-badge)](LICENSE)
@@ -37,11 +37,11 @@ For two players on the same private network, PowerMix adds direct LAN voice with
 
 ## Download
 
-**[PowerMix 0.8.1 Alpha — Windows x64 Setup](https://github.com/The-Power-0/PowerMix/releases/download/v0.8.1-alpha/PowerMix-0.8.1-alpha-Setup-x64.exe)**
+**[PowerMix 0.9.0 Alpha — Windows x64 Setup](https://github.com/The-Power-0/PowerMix/releases/download/v0.9.0-alpha/PowerMix-0.9.0-alpha-Setup-x64.exe)**
 
-[GitHub Releases](https://github.com/The-Power-0/PowerMix/releases) · [Release notes & checksums](https://github.com/The-Power-0/PowerMix/releases/tag/v0.8.1-alpha)
+[GitHub Releases](https://github.com/The-Power-0/PowerMix/releases) · [Release notes & checksums](https://github.com/The-Power-0/PowerMix/releases/tag/v0.9.0-alpha)
 
-**Current release:** `0.8.1-alpha` adds active headphone cadence validation and adaptive exclusive playback recovery. It retains the zero-lookahead microphone processing, calibration, optional voice tone and local monitoring, plus a windowless, PowerMix-managed virtual audio companion, automatic startup, start/stop controls and endpoint branding on supported Windows installations. Existing audio timing, game continuity improvements and automatic LAN rooms are retained.
+**Current release:** `0.9.0-alpha` adds Audio Studio: three independent EQ curves, four starting profiles, optional game/chat peak protection and persistent settings. Click Studio beside the microphone controls. Choose Original to bypass all new DSP; the microphone's Raw mic setting also bypasses its EQ. Existing 0.8.1 playback clock recovery, microphone calibration, sidetone, live meters, device routing and LAN voice remain unchanged.
 
 [![Windows build](https://github.com/The-Power-0/PowerMix/actions/workflows/windows.yml/badge.svg?branch=development%2Fmixamp-release)](https://github.com/The-Power-0/PowerMix/actions/workflows/windows.yml)
 

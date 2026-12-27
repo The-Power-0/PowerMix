@@ -19,7 +19,7 @@
 #include <fstream>
 
 namespace {
-enum { ID_START=100, ID_STOP, ID_REFRESH, ID_MUTE, ID_LAN, ID_GAME, ID_CHAT, ID_MASTER, ID_MIC, ID_PREPARE, ID_REPORT, ID_ROOM_MODE, ID_NEW_ROOM, ID_GATE, ID_TONE, ID_BYPASS, ID_MONITOR, ID_CALIBRATE, ID_GATE_DB };
+enum { ID_START=100, ID_STOP, ID_REFRESH, ID_MUTE, ID_LAN, ID_GAME, ID_CHAT, ID_MASTER, ID_MIC, ID_PREPARE, ID_REPORT, ID_ROOM_MODE, ID_NEW_ROOM, ID_GATE, ID_TONE, ID_BYPASS, ID_MONITOR, ID_CALIBRATE, ID_GATE_DB, ID_STUDIO };
 constexpr UINT WM_ROUTE_DONE=WM_APP+1;
 struct App {
     HWND combo[2]{}, status{}, start{}, refresh{}, prepare{}, mute{}, lan{}, local{}, peer{}, room{}, room_mode{}, new_room{}, level[4]{}, value[4]{};
@@ -28,7 +28,7 @@ struct App {
     std::thread worker;
     bool running=false, closing=false, lan_enabled=false, auto_room=true;
     HWND window{}; UINT dpi=96;
-    HWND gate{},tone{},bypass{},monitor{},calibrate{},threshold{},threshold_value{},mic_detail{};
+    HWND gate{},tone{},bypass{},monitor{},calibrate{},studio{},threshold{},threshold_value{},mic_detail{};
     unsigned cal_tick=0,raw_peak=0;bool calibrating=false;
     std::array<unsigned,30> cal_noise{},cal_speech{};
     std::wstring cal_message; unsigned message_ticks=0;
@@ -83,6 +83,64 @@ void load_mic(){
         }
     }catch(...){}
 }
+// All Studio I/O runs on the UI thread, never on an audio worker.
+void save_studio(){
+    try{auto dir=data_dir();if(dir.empty())return;std::filesystem::create_directories(dir);
+        auto temporary=dir/L"studio.tmp", target=dir/L"studio-settings.txt";
+        std::ofstream out(temporary,std::ios::trunc);
+        out<<"PMSTUDIO1 "<<app.controls.game_eq.load()<<' '<<app.controls.chat_eq.load()<<' '<<app.controls.mic_eq.load()<<' '<<app.controls.peak_protection.load()<<'\n';
+        out.close();if(out)MoveFileExW(temporary.c_str(),target.c_str(),MOVEFILE_REPLACE_EXISTING);
+    }catch(...){}
+}
+void load_studio(){
+    try{auto dir=data_dir();if(dir.empty())return;std::ifstream in(dir/L"studio-settings.txt");std::string magic,extra;unsigned g=0,c=0,m=0,p=0;
+        if(in>>magic>>g>>c>>m>>p&&magic=="PMSTUDIO1"&&g<125&&c<125&&m<125&&p<=1&&!(in>>extra)){
+            app.controls.game_eq=g;app.controls.chat_eq=c;app.controls.mic_eq=m;app.controls.peak_protection=p!=0;
+        }
+    }catch(...){}
+}
+void studio_menu(HWND h){
+    HMENU menu=CreatePopupMenu();if(!menu)return;
+    std::atomic<unsigned>* channels[]={&app.controls.game_eq,&app.controls.chat_eq,&app.controls.mic_eq};
+    const wchar_t* names[]={L"Game EQ",L"Voice chat EQ",L"Microphone EQ"};
+    const wchar_t* bands[]={L"Low / 120 Hz",L"Mid / 1 kHz",L"High / 4 kHz"};
+    const wchar_t* gains[]={L"-6 dB",L"-3 dB",L"0 dB",L"+3 dB",L"+6 dB"};
+    for(unsigned ch=0;ch<3;++ch){
+        HMENU sub=CreatePopupMenu();if(!sub)continue;
+        AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(sub),names[ch]);
+        unsigned code=channels[ch]->load();
+        AppendMenuW(sub,MF_STRING|(code==pm::studio_flat?MF_CHECKED:0),800+ch,L"Flat / bypass");
+        for(unsigned band=0;band<3;++band){
+            HMENU values=CreatePopupMenu();if(!values)continue;
+            AppendMenuW(sub,MF_POPUP,reinterpret_cast<UINT_PTR>(values),bands[band]);
+            for(unsigned i=0;i<5;++i)AppendMenuW(values,MF_STRING|(pm::studio_band(code,band)==int(i)-2?MF_CHECKED:0),900+ch*15+band*5+i,gains[i]);
+        }
+    }
+    AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+    AppendMenuW(menu,MF_STRING|(app.controls.peak_protection?MF_CHECKED:0),810,L"Game/chat peak protection");
+    AppendMenuW(menu,MF_SEPARATOR,0,nullptr);
+    HMENU presets=CreatePopupMenu();
+    if(presets){AppendMenuW(menu,MF_POPUP,reinterpret_cast<UINT_PTR>(presets),L"Apply profile");
+        AppendMenuW(presets,MF_STRING,820,L"Original / all bypassed");
+        AppendMenuW(presets,MF_STRING,821,L"Competitive FPS");
+        AppendMenuW(presets,MF_STRING,822,L"Voice clarity");
+        AppendMenuW(presets,MF_STRING,823,L"Cinematic");
+    }
+    RECT r{};GetWindowRect(app.studio,&r);UINT cmd=TrackPopupMenu(menu,TPM_RETURNCMD|TPM_NONOTIFY|TPM_RIGHTALIGN,r.right,r.bottom,0,h,nullptr);DestroyMenu(menu);
+    if(!cmd)return;
+    if(cmd>=900&&cmd<945){unsigned n=cmd-900,ch=n/15,band=(n%15)/5;unsigned code=channels[ch]->load();
+        int v[]={pm::studio_band(code,0),pm::studio_band(code,1),pm::studio_band(code,2)};v[band]=int(n%5)-2;*channels[ch]=pm::studio_code(v[0],v[1],v[2]);
+    }else if(cmd>=800&&cmd<803)*channels[cmd-800]=pm::studio_flat;
+    else if(cmd==810)app.controls.peak_protection=!app.controls.peak_protection.load();
+    else if(cmd>=820&&cmd<=823){
+        unsigned g=pm::studio_flat,c=pm::studio_flat,m=pm::studio_flat;
+        if(cmd==821){g=pm::studio_code(-1,0,1);c=pm::studio_code(-1,1,1);}
+        if(cmd==822){c=pm::studio_code(-1,1,1);m=pm::studio_code(-1,1,0);}
+        if(cmd==823){g=pm::studio_code(1,-1,1);}
+        app.controls.game_eq=g;app.controls.chat_eq=c;app.controls.mic_eq=m;app.controls.peak_protection=cmd!=820;
+    }
+    save_studio();
+}
 void open_reports(HWND h){try{auto dir=data_dir();if(dir.empty())return;std::filesystem::create_directories(dir);if(reinterpret_cast<INT_PTR>(ShellExecuteW(h,L"open",dir.c_str(),nullptr,nullptr,SW_SHOWNORMAL))<=32)status(L"Could not open report folder.");}catch(...){status(L"Could not open report folder.");}}
 bool virtual_name(const pm::Endpoint& ep){return pm::cable_role(ep)!=pm::CableRole::none || ep.name.find("PowerMix")!=std::string::npos || ep.name.find("Virtual Cable")!=std::string::npos;}
 bool appropriate(const pm::Endpoint& ep,int i){
@@ -124,6 +182,7 @@ void ui_state(){
     SetWindowTextW(app.tone,app.controls.mic_tone?L"Voice tone: On":L"Voice tone: Off");
     SetWindowTextW(app.bypass,app.controls.mic_bypass?L"Raw mic":L"Processed mic");
     SetWindowTextW(app.monitor,app.controls.mic_monitor?L"Monitor: On":L"Monitor: Off");
+    SetWindowTextW(app.studio,(app.controls.game_eq!=pm::studio_flat||app.controls.chat_eq!=pm::studio_flat||app.controls.mic_eq!=pm::studio_flat||app.controls.peak_protection)?L"Studio *":L"Studio");
     EnableWindow(app.monitor,app.running&&app.controls.ready&&!app.closing);
     EnableWindow(app.calibrate,app.running&&app.controls.ready&&!app.closing&&!app.controls.muted);
     SetWindowTextW(app.calibrate,app.calibrating?L"Cancel":L"Auto calibrate");
@@ -247,7 +306,7 @@ void create_controls(HWND h){
     app.local=make(h,L"EDIT",L"",WS_BORDER|WS_TABSTOP|ES_AUTOHSCROLL,44,479,180,32);
     app.peer=make(h,L"EDIT",L"",WS_BORDER|WS_TABSTOP|ES_AUTOHSCROLL,242,479,180,32);
     SendMessageW(app.local,EM_SETLIMITTEXT,15,0);SendMessageW(app.peer,EM_SETLIMITTEXT,15,0);
-    load_mic();int init[]={100,100,75,int(app.controls.mic_gain.load())};
+    load_mic();load_studio();int init[]={100,100,75,int(app.controls.mic_gain.load())};
     for(int i=0;i<4;++i){int y=155+i*92;
         app.level[i]=make(h,TRACKBAR_CLASSW,L"",TBS_NOTICKS|WS_TABSTOP,478,y+38,376,35,ID_GAME+i);
         SendMessageW(app.level[i],TBM_SETRANGE,TRUE,MAKELPARAM(0,i==2?100:200));SendMessageW(app.level[i],TBM_SETPOS,TRUE,init[i]);
@@ -257,6 +316,7 @@ void create_controls(HWND h){
     app.tone=make(h,L"BUTTON",L"Voice tone: Off",BS_OWNERDRAW|WS_TABSTOP,167,612,142,32,ID_TONE);
     app.bypass=make(h,L"BUTTON",L"Processed mic",BS_OWNERDRAW|WS_TABSTOP,317,612,140,32,ID_BYPASS);
     app.monitor=make(h,L"BUTTON",L"Monitor: Off",BS_OWNERDRAW|WS_TABSTOP,465,612,133,32,ID_MONITOR);
+    app.studio=make(h,L"BUTTON",L"Studio",BS_OWNERDRAW|WS_TABSTOP,606,612,92,32,ID_STUDIO);
     app.calibrate=make(h,L"BUTTON",L"Auto calibrate",BS_OWNERDRAW|WS_TABSTOP,706,612,148,32,ID_CALIBRATE);
     app.threshold=make(h,TRACKBAR_CLASSW,L"",TBS_NOTICKS|WS_TABSTOP,176,651,230,30,ID_GATE_DB);
     SendMessageW(app.threshold,TBM_SETRANGE,TRUE,MAKELPARAM(10,65));
@@ -274,7 +334,7 @@ void paint(HWND h){
     PAINTSTRUCT ps{};HDC dc=BeginPaint(h,&ps);RECT client{};GetClientRect(h,&client);fill(dc,client,bg);
     if(app.brand)DrawIconEx(dc,px(24),px(8),app.brand,px(76),px(76),0,nullptr,DI_NORMAL);
     label(dc,L"PowerMix",box(108,12,500,45),app.heading,ink);
-    label(dc,L"Game audio  /  Low-latency LAN voice",box(109,58,570,23),app.normal,muted);
+    label(dc,L"Game audio  /  LAN voice  /  Audio Studio",box(109,58,570,23),app.normal,muted);
     pm::Endpoint ep[5];bool ready=selected(ep);
     const wchar_t* state=app.running?(app.controls.stop.load()?L"Stopping":!app.controls.ready.load()?L"Starting":app.controls.playback_recovering.load()?L"Recovering audio":app.lan_enabled?(app.controls.connected.load()?L"LAN connected":L"Waiting for peer"):L"Mixing"):ready?L"Ready":L"Setup required";
     COLORREF state_color=app.running&&app.controls.ready.load()?green:ready?green:RGB(241,177,83);
@@ -424,6 +484,7 @@ LRESULT CALLBACK proc(HWND h,UINT m,WPARAM w,LPARAM l){
                 case ID_GATE:app.controls.mic_gate=!app.controls.mic_gate.load();app.cal_message.clear();break;
                 case ID_TONE:app.controls.mic_tone=!app.controls.mic_tone.load();app.cal_message.clear();break;
                 case ID_BYPASS:app.controls.mic_bypass=!app.controls.mic_bypass.load();app.cal_message.clear();break;
+                case ID_STUDIO:studio_menu(h);break;
                 case ID_MONITOR:app.controls.mic_monitor=!app.controls.mic_monitor.load();break;
                 case ID_CALIBRATE:
                     if(app.calibrating){app.calibrating=false;app.cal_message=L"Calibration cancelled.";}
@@ -459,7 +520,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int show){
     app.brand=reinterpret_cast<HICON>(LoadImageW(instance,MAKEINTRESOURCEW(101),IMAGE_ICON,128,128,LR_SHARED));
     if(!RegisterClassW(&wc)){CoUninitialize();return 1;}
     app.dpi=GetDpiForSystem();RECT r=box(0,0,900,790);DWORD style=WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX|WS_CLIPCHILDREN;AdjustWindowRectExForDpi(&r,style,FALSE,0,app.dpi);
-    HWND h=CreateWindowW(wc.lpszClassName,L"PowerMix 0.8.1",style,CW_USEDEFAULT,CW_USEDEFAULT,r.right-r.left,r.bottom-r.top,nullptr,nullptr,instance,nullptr);
+    HWND h=CreateWindowW(wc.lpszClassName,L"PowerMix 0.9.0",style,CW_USEDEFAULT,CW_USEDEFAULT,r.right-r.left,r.bottom-r.top,nullptr,nullptr,instance,nullptr);
     if(!h){CoUninitialize();return 1;}
     if(auto dll=LoadLibraryExW(L"dwmapi.dll",nullptr,LOAD_LIBRARY_SEARCH_SYSTEM32)){using DwmSet=HRESULT(WINAPI*)(HWND,DWORD,LPCVOID,DWORD);auto set=reinterpret_cast<DwmSet>(GetProcAddress(dll,"DwmSetWindowAttribute"));if(set){BOOL dark=TRUE;set(h,20,&dark,sizeof(dark));}FreeLibrary(dll);}
     ShowWindow(h,show);UpdateWindow(h);prepare_virtual(h,true);

@@ -1,3 +1,10 @@
+## v0.9.0 — Audio Studio (alpha)
+
+- Independent three-band causal peaking EQ (120 Hz, 1 kHz, 4 kHz; ±6 dB in 3 dB steps) for game, remote voice and microphone, with flat default and smooth live curve transitions.
+- Studio menu: Original, Competitive FPS, Voice Clarity and Cinematic profiles; independent per-band adjustments, persistent settings and optional game/chat peak protection. Existing microphone raw bypass still overrides its EQ.
+- Preserve 0.8.1 playback recovery, gate/calibration, local sidetone, live meters, route sizes and LAN protocol. No new audio buffers; enabled EQ has frequency-dependent phase response.
+- Automated DSP tests; physical Windows audio and latency validation pending.
+
 ## v0.8.1 — Playback Clock Stability (alpha)
 
 - Detect sustained exclusive headphone submission deficits even when the device advertises 48 kHz and the stream opens successfully. Sample hardware IAudioClock separately.
